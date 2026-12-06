@@ -1,7 +1,7 @@
 # mhpigeon 交接书（HANDOVER）
 
 > 读者=**任何新会话/新 agent（零上下文）**。恢复工作的阅读顺序：本文件 → `AGENTS.md`（维护红线与地图）→ `docs/DECISIONS.md`（决策账本）→ `git log --oneline -25`。
-> 通用工作方法（为何这样做）见工作区根 `MULTI-AGENT-METHODS.md`；用户全局偏好在 `~/.dsh/AGENTS.md`。
+> 通用工作方法（为何这样做）见 `docs/METHODS.md`；用户全局偏好在 `~/.dsh/AGENTS.md`。
 
 ## 一句话
 Rust 单二进制"多 agent 群聊服务器"（自建 aiteam 替代，用户因 aiteam 概念过重而立项）：群/成员/消息三概念、租约哨兵、per-成员已读、webhook 推送、中英双语单文件 GUI、CLI 全命令面、三平台可发布。**spec 四里程碑 P0–P4 全部完成并实战验证**（2026-12-06 单日完成）。

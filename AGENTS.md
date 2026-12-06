@@ -43,7 +43,6 @@ cargo run -- poll --url http://127.0.0.1:8470 --group <gid> --member <id> --secr
 - macOS VM 并发上限 2；VM 内 rustup 走 rsproxy.cn 镜像；新 VM 需注公钥（expect_ssh_copy.exp）+`vmsh refresh` 刷 IP——权威步骤在 docs/TESTING.md（旧 setup-test-vm.sh 已不在盘上）。
 - 测试里 tempdir helper：先 `d.path().join()` 再 `std::mem::forget(d)`（forget 移动 d 后不可再借用）。
 - rusqlite 无 `From<io::Error>`（手工映射 SQLITE_IOERR）；ErrorCode 变体名是 `ConstraintViolation`。
-- cargo 1.100 新 lint：Cargo.toml 的 `[lints.cargo] unused_dependencies="allow"` 为骨架期遗留，依赖全部就位后评估移除。
 - 报告必须**commit 落盘后**才发（曾有报告早于落盘事故）；报告附防伪三件套逐字输出：`git log -2` + `git show --stat HEAD` + vrun 全量计数行。
 - browser MCP 会被本会话 GUI 页劫持（导航到 harness 自己的页面），GUI 视觉验证不走 browser MCP，走 TESTING.md 人工自测清单。
 - settings 六键校验逻辑在 `src/http/routes.rs` 的 PATCH handler 内，不在 store 层；加键改这里+INV09 测试+docs/api.md 六键表。
