@@ -9,6 +9,7 @@
 4. **HTTP 错误只走 `ApiError`**（稳定字符串码 → JSON `{"error":code}`）。新增错误码：error.rs 加变体 + code/status + 两个 error 测试各加断言。
 5. **新依赖（crate）须先记 `docs/DECISIONS.md`** 再进 Cargo.toml（白名单文化）。
 6. 契约/语义变更必须记 `docs/DECISIONS.md`（一事件一行），无记录的漂移=流程违规。
+7. **代码注释只写给维护者 AI**：只写「为什么/约束/不变量站点指针」且一行到位（如 `// INV02 谓词第四处`、`// 绝不持锁跨 sleep`）；不写语法讲解、教程性、面向人的说明（用户不读 Rust，人读文档不读代码注释）。自明代码不配注释。
 
 ## 不变量（每条有命名测试，改读路径前先读 INVARIANTS.md）
 - **INV01 位点单调**：poll 消费位点只进不退（UPSERT MAX 语义）；`acks` 回执不推进位点；`?ack` 仅认 true/false 其余 400。
