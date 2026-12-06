@@ -92,6 +92,17 @@ pub enum LockSub {
 /// 顶层客户端子命令组（main.rs flatten 挂载；`post send` 别名共存零破坏）。
 #[derive(Subcommand)]
 pub enum ClientCmd {
+    /// 建群（零终端路径 CLI 面）：一次性打印 群 id/邀请码/现成邀请链接
+    CreateGroup {
+        #[arg(long)]
+        url: String,
+        /// 群名（任意字符串，服务端不校验）
+        #[arg(long)]
+        name: String,
+        /// 透传 API JSON 并附 join_url 键（group_id/invite_token/join_url 三键）
+        #[arg(long)]
+        json: bool,
+    },
     /// 邀请码入群（member_id+secret 一次性打印，secret 请立即自存）
     Join {
         #[arg(long)]
@@ -184,6 +195,7 @@ pub enum ClientCmd {
 /// CLI 入口：执行一条 client 命令返回进程 exit code（0 成功；1 HTTP/网络错误；2 缺参）。
 pub fn run(cmd: ClientCmd) -> i32 {
     match cmd {
+        ClientCmd::CreateGroup { url, name, json } => cmd_create_group(&url, &name, json),
         ClientCmd::Join { url, group, invite, name, kind, json } => {
             cmd_join(&url, &group, &invite, &name, &kind, json)
         }
@@ -331,6 +343,34 @@ fn print_msgs(v: &Value, limit: Option<usize>, empty: &str) -> i32 {
         _ => println!("{empty}"),
     }
     0
+}
+
+/// 建群 join_url 拼接=GUI init 消费形（index.html：`/?invite=…&server=…&gid=…`，
+/// server 值 percent 编码对齐 encodeURIComponent）；base 尾斜杠归一防 `//?`。
+fn join_link(base: &str, tok: &str, gid: &str) -> String {
+    let base = base.trim_end_matches('/');
+    format!("{base}/?invite={}&server={}&gid={}", qenc(tok), qenc(base), qenc(gid))
+}
+
+fn cmd_create_group(url: &str, name: &str, as_json: bool) -> i32 {
+    match req("POST", url, "/v1/groups", &[], Some(json!({ "name": name }))) {
+        Ok(mut v) => {
+            let gid = v["group_id"].as_str().unwrap_or_default().to_string();
+            let tok = v["invite_token"].as_str().unwrap_or_default().to_string();
+            let link = join_link(url, &tok, &gid);
+            if as_json {
+                // 透传 API 面+客户端拼的 join_url（人/AI 拿链接即用，抄录环节=零）
+                v["join_url"] = json!(link);
+                println!("{v}");
+                return 0;
+            }
+            println!("group_id: {gid}");
+            println!("invite_token: {tok}");
+            println!("join_url: {link}");
+            0
+        }
+        Err((s, c, b)) => die(s, &c, &b),
+    }
 }
 
 fn cmd_join(url: &str, group: &str, invite: &str, name: &str, kind: &str, as_json: bool) -> i32 {

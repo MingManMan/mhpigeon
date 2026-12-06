@@ -3,12 +3,19 @@ use super::common::TestApp;
 /// P2-4a/4b/6.5 契约 id 全清单——与 src/http/static/index.html 的 id 属性逐字对齐，一个不能少（只增不删）。
 /// P3-6（终审 M-4）补录：secret-* 两枚 + pane-* 视图根六枚（实数=6，members tab 无
 /// 独立 pane 挂 aside 常驻；终审"7 个"系按 7 个 tab 误记）。
-const IDS: [&str; 37] = [
+/// 零终端建群补录：create-* 卡片三枚 + created-* 结果区两枚（HTML 实存、此前漏入册；
+/// create-block/copy-invite 本已在列）。
+const IDS: [&str; 42] = [
     "app",
     "server-url",
     "invite-input",
     "copy-invite",
     "create-block",
+    "create-name",
+    "create-btn",
+    "create-result",
+    "created-token",
+    "created-link",
     "join-block",
     "known-groups",
     "tabs",
@@ -108,4 +115,19 @@ fn static_has_no_external_resources() {
     assert!(!body.contains("href=\"http"), "禁止外部 href");
     assert!(!body.contains("<link"), "禁止 <link>");
     assert!(!body.contains("<script src"), "禁止外链脚本");
+}
+
+/// 零终端建群行为契约源码断言（不新增 id）：create-btn 处理器必须把新群凭证
+/// **自动预填进既有 join 动线**（invite-input+join-gid+聚焦昵称）——删任一预填=造出
+/// 第二条入群动线，红。join_url 三参形态与 CLI client.rs join_link 同源。
+#[test]
+fn static_has_create_group_flow_markers() {
+    let app = TestApp::start();
+    let (_, _, body, _) = get(&app, "/");
+    assert!(body.contains("$('invite-input').value = v.invite_token"), "建群后未预填邀请码");
+    assert!(body.contains("$('join-gid').value = v.group_id"), "建群后未预填 gid");
+    assert!(body.contains("$('join-name').focus()"), "建群后未聚焦昵称输入");
+    assert!(body.contains("'?invite='"), "邀请链接缺 invite= 参");
+    assert!(body.contains("&server='"), "邀请链接缺 server= 参");
+    assert!(body.contains("&gid='"), "邀请链接缺 gid= 参");
 }
