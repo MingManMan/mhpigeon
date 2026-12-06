@@ -1,5 +1,6 @@
 //! INV07 block 回执链的 HTTP 面：status.awaiting_reply（发方挂账）与
-//! 每成员 pending_blocks（收方欠账）同源单点（messages.acked_at），ack 后两侧同时清空。
+//! 每成员 pending_blocks（收方欠账）同源单点（msg_reads per-成员账，D-READ-c），
+//! DM 场景 b ack 后两侧同时清空（收件人读=发方账结+收方账结）。
 use super::common::TestApp;
 use serde_json::{json, Value};
 
@@ -58,7 +59,7 @@ fn block_chain_visible_in_status_and_closes_on_ack() {
     assert!(stb["awaiting_reply"].as_array().unwrap().is_empty(), "b 未发消息，无挂账");
     assert_eq!(member(&stb, b.0)["pending_blocks"].as_array().unwrap().clone(), vec![json!(mid)]);
 
-    // b ack → 两侧同时清空（acked_at 单一事实源，无第二状态）
+    // b ack → 两侧同时清空（DM：msg_reads 收件人行一条事实源，D-READ-c③④ 两面同读）
     let (s2, _) = app.req(
         "POST",
         &format!("/v1/groups/{gid}/acks"),

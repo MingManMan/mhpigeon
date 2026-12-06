@@ -192,7 +192,8 @@ fn inv14_cleanup_preserves_unacked_blocks_and_cursors() {
     assert_eq!(dump_before, format!("{ma}|{ga}|1"), "前置：位点=1（指向将删行）");
     let (poll_before, unread_before) = read_state(&db, &ga, ma);
     assert_eq!(poll_before, vec!["blk-open", "fresh"]);
-    assert_eq!(unread_before, 2);
+    // 翻新（D-READ-c②）：solo 群两行皆 ma 自发→排自发 unread=0（原 2=自发计入的 bug2 口径）。
+    assert_eq!(unread_before, 0);
 
     let out = run(&["cleanup", "--db", s(&db), "--days", "9", "--yes"]);
     assert!(out.status.success(), "--yes exit: {}", out_text(&out));
@@ -203,8 +204,15 @@ fn inv14_cleanup_preserves_unacked_blocks_and_cursors() {
     assert_eq!(unread_after, unread_before, "删后 unread 不变");
     assert_eq!(bodies(&db), vec!["blk-open", "fresh"], "未回执 level2 幸存+新消息幸存");
     let conn = mhpigeon::db::open(&db).unwrap();
+    // 口径翻新（D-READ-c）：未回执=无人读过（msg_reads 无行）——与 cleanup candidate_where 同形；
+    // 旧 acked_at IS NULL 在冻结列（D-READ-d）下恒真失去鉴别力。
     let open_blocks: i64 = conn
-        .query_row("SELECT COUNT(*) FROM messages WHERE level = 2 AND acked_at IS NULL", [], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM messages m WHERE m.level = 2 AND NOT EXISTS \
+             (SELECT 1 FROM msg_reads r WHERE r.message_id = m.id)",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     drop(conn);
     assert_eq!(open_blocks, 1, "INV14 谓词面：未回执 block 恰存 1");

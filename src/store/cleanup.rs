@@ -9,8 +9,13 @@ use crate::error::{ApiError, ApiResult};
 /// INV14 候选谓词唯一文本源（plan/purge 两处同函数生成=逐字同源，承 INV02 纪律类比；
 /// 改一处必同步）。表别名限定是 JOIN 下消歧必需（groups 同有 created_at，裸列=ambiguous，
 /// VM 实测）——语义钉死不变：未回执 block 被 NOT 支整体排除；level<2 或已 ack 到期照删。
+/// D-READ-c 后 acked_at 列冻结停写（恒 NULL），闭环事实源=msg_reads：任一成员有读行=已回执
+/// （承旧"任何人 ack 即闭环"全局单点的最小语义迁移；per-成员精细账=D-READ-c ①-④站点职责）。
 fn candidate_where(alias: &str) -> String {
-    format!("{alias}.created_at < ?1 AND NOT ({alias}.level = 2 AND {alias}.acked_at IS NULL)")
+    format!(
+        "{alias}.created_at < ?1 AND NOT ({alias}.level = 2 AND NOT EXISTS \
+         (SELECT 1 FROM msg_reads r WHERE r.message_id = {alias}.id))"
+    )
 }
 
 /// 删除候选分组视图：per_group=(gid, 群名, 候选数, 最老 created_at)，total=全体候选数。
