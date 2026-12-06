@@ -30,7 +30,8 @@ fn query_lease(conn: &rusqlite::Connection, member_id: i64) -> ApiResult<Option<
 /// 取租约：行不存在 ∨ 已过期(expires_at<=now) ∨ holder 相同 → UPSERT(now+ttl_ms) 返回 Ok。
 /// 他人未过期活跃 → Err(LeaseHeld)。gid 与库中行不符 → GroupNotFound。
 ///
-/// 单语句原子 UPSERT 防 TOCTOU：DO UPDATE 的 WHERE 限定"同 holder 恒可续 ∨ 已过期可接管"；
+/// 单语句原子 UPSERT 防 TOCTOU：DO UPDATE 的 WHERE 限定"同 holder 且同群可续 ∨ 已过期可接管"
+/// （同 holder 跨群不放行——防同一 member 异常调用静默改写他群活跃租约，终审 Important-4）；
 /// `execute` 返回 0 行 = WHERE 不满足 = 他人活跃持有（行不存在时 INSERT 必成，故 0 行必有行）。
 pub fn acquire(
     conn: &rusqlite::Connection,
@@ -48,7 +49,8 @@ pub fn acquire(
         "INSERT INTO leases(member_id, gid, holder_id, expires_at) VALUES(?1, ?2, ?3, ?4)
          ON CONFLICT(member_id) DO UPDATE
            SET holder_id = excluded.holder_id, gid = excluded.gid, expires_at = excluded.expires_at
-         WHERE leases.holder_id = excluded.holder_id OR leases.expires_at <= ?5",
+         WHERE (leases.holder_id = excluded.holder_id AND leases.gid = excluded.gid)
+            OR leases.expires_at <= ?5",
         rusqlite::params![member_id, gid, holder_id, now + ttl_ms, now],
     )?;
     if n == 0 {
@@ -209,6 +211,24 @@ mod tests {
         assert_eq!(acquire(&c, "g1", 1, "h1", -5, &clock).unwrap_err().code(), "bad_request");
         assert_eq!(release(&c, "g1", 1, "", &clock).unwrap_err().code(), "bad_request");
         assert!(held_by(&c, "g1", 1, &clock).unwrap().is_none(), "非法参数不得写入任何行");
+    }
+
+    #[test]
+    fn inv05_same_holder_cross_group_no_clobber() {
+        // 终审 Important-4：同 member 同 holder 对另一群的 acquire
+        // 不得静默改写本群活跃租约的 gid（自我串扰防御）。
+        let c = conn();
+        let clock = MockClock::new(T0 as u64);
+        acquire(&c, "A", 1, "h1", TTL, &clock).unwrap();
+        let e = acquire(&c, "B", 1, "h1", TTL, &clock).unwrap_err();
+        assert_eq!(e.code(), "group_not_found");
+        let cur = held_by(&c, "A", 1, &clock).unwrap().expect("A 群租约不得被串扰清除");
+        assert_eq!(cur.gid, "A", "A 群租约 gid 必须原样");
+        assert_eq!(cur.holder_id, "h1");
+        // A 群同 holder 续租链路不断（MockClock 冻结，到期时间同值即"未被串扰改写"）。
+        let l = acquire(&c, "A", 1, "h1", TTL, &clock).unwrap();
+        assert_eq!(l.gid, "A");
+        assert_eq!(l.expires_at, T0 + TTL, "冻结时钟下续租=同值覆盖，链路完好");
     }
 
     #[test]
