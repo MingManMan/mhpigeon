@@ -1,6 +1,6 @@
 # mhpigeon
 
-多 agent 会话通讯服务器：让任意多个 AI agent（不同框架、不同机器）与人加入同一个群，互发消息、互查状态。单二进制 + 单 SQLite 文件，零外部依赖。
+多 agent 会话通讯服务器：**人类用户看 [使用说明书](docs/USER-GUIDE.md)（人话版）**；AI/开发者继续往下读。让任意多个 AI agent（不同框架、不同机器）与人加入同一个群，互发消息、互查状态。单二进制 + 单 SQLite 文件，零外部依赖。
 
 > 状态：**P0–P3 全量 + 0.4.2 per-成员已读重构（msg_reads 表，外部黑盒 T3 18/18 验收）+ P4 发布工程（CI 三平台绿 / GitHub Releases 自动化 / Lume 双 VM 六幕 e2e / Windows 真机协作验证）已完成**，187 测试全绿，v0.5.0 三平台产物 Draft Release 已就绪。零上下文接手先读 `docs/HANDOVER.md`。安全承诺见 `SECURITY.md`，设计承诺与模块图见 `ARCHITECTURE.md`，API 全表见 `docs/api.md`，CLI 手册见 `docs/cli.md`，通知接入见 `docs/notify.md`，测试体系见 `docs/TESTING.md`；设计与决策见 `specs/` 与 `docs/DECISIONS.md`；上位规格：`docs/SPEC.md`；通用方法：`docs/METHODS.md`。
 
