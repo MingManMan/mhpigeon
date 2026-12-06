@@ -32,3 +32,5 @@
 - 2026-12-06 | 限额动态化=全局限额语义 | settings 表无 gid 列（本迭代不加迁移），rate_limit_per_min/message_max_bytes 全群共用；PATCH 走 /v1/groups/{gid}/settings 路由仅为 MemberCtx 鉴权上下文+审计定位，per-group 拆分留 P2 | P1-7 任务书定案
 - 2026-12-06 | 限额改动人权限=P1 任何成员可改 | setting_change 全量审计留痕（每改一键一行含 old/new）即控；收紧到 admin/owner 留 P2 | P1-7 任务书定案
 - 2026-12-06 | 限额缺键回退=出厂默认（终审 Minor⑪ 钉死为行为） | setting_i64 签名改为 (conn,key,default)，缺键/不可解析回退传入默认而非 0（0=限额服务自杀式全拒）；默认值单一来源=Rust const store::DEFAULT_RATE_LIMIT_PER_MIN=60 / DEFAULT_MESSAGE_MAX_BYTES=65536，001_init.sql 的 seed 行保留（seed 路与回退路两条都测），守卫测试 settings_seed_matches_rust_defaults 钉死 seed 与 const 一致、漂移即红，除此二处禁第三处手写 | P1-7
+- 2026-12-06 | ureq 转正依赖 | post 子命令需 HTTP 客户端直连服务器，复用既有 ureq 2.x（json feature，原 dev-dependencies）零新增 crate；从 dev 移入 dependencies，集成测试同用一份 | P1-8 红线5
+- 2026-12-06 | 镜像=便利品非事实源 | post send 成功追加一行 ./.mhpigeon/mirror-<gid>.md（O_APPEND create，无 flock——P1 单进程假设）；镜像写失败仅 stderr `mirror-write-failed:` 警告不改 exit 0（消息已进服务器账本）；发送任何失败（传输/非2xx/401）零写入，stderr 打可整行复制的 record-failure 补录命令（body '\''-转义）。镜像 ts=响应 created_at，现状 post_message 响应仅 message_id 无 created_at（读码为准）→实际走客户端 SystemClock.now_ms 兜底，服务器未来回传 created_at 同段代码自动升级（红线3：时间走 Clock）| P1-8

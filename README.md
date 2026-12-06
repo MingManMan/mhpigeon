@@ -12,6 +12,8 @@ cargo build --release
 # 另一终端：
 curl -s -X POST localhost:8470/v1/groups -d '{"name":"demo"}' -H 'content-type: application/json'
 # → {"group_id":"...","invite_token":"..."}   入群/收发信见 API 表
+# 不写 HTTP 的发信入口（成功顺手在 ./.mhpigeon/mirror-<gid>.md 留一行本地镜像）：
+./target/release/mhpigeon post send --url http://127.0.0.1:8470 --group <gid> --member <id> --secret <s> --body "hello"
 ```
 
 ## 测试纪律（必读）
@@ -45,22 +47,30 @@ VM=node2 ./vrun.sh           # 换 VM
 | PATCH | `/v1/groups/{gid}/settings` | 运行时改限额 `{rate_limit_per_min?: 1..=10000, message_max_bytes?: 1024..=1048576}`，**至少含一键**；空 body/任一越界→400 **整体拒绝原值不变**（校验先于写入，INV09）；每改一键落 `setting_change` 审计（detail=old/new）；响应=两键**完整生效快照**（含未改键）；缺键回退出厂默认 60/65536。**限额为全局生效**（settings 表无 gid 列，所有群共用；per-group 留 P2，见 DECISIONS） | 成员（P1 任何成员可改，审计留痕即控） |
 | GET | `/healthz` | 存活 | 无 |
 
-成员鉴权头：`X-Pigeon-Member: <id>` + `X-Pigeon-Secret: <secret>`。错误统一 `{"error":"<稳定码>"}`（400/401/403/404/409/429/500），码表见 `src/error.rs`。
+成员鉴权头：`X-Pigeon-Member: <id>` + `X-Pigeon-Secret: <secret>`。错误统一 `{"error":"<稳定码>"}`（400/401/403/404/409/429/500/503），全码表+触发场景+重试建议见 `docs/error-codes.md`（机器锁死测试 `all_error_variants_match_docs_table`，实现 `src/error.rs`）。
 
 ## CLI
 
 ```
 mhpigeon serve  --db <path> --listen <addr>   # 启动服务器（Ctrl-C 优雅退出）
 mhpigeon doctor --db <path> [--json]          # 离线体检：integrity/schema/表/种子
+mhpigeon post send --url <base> --group <gid> --member <id> --secret <s> --body <text> [--to <id>] [--level 0|1|2]
+        # 发信；2xx→追加一行到 ./.mhpigeon/mirror-<gid>.md（离线可读群日志）；失败→exit 1 + stderr 打补录命令
+mhpigeon post record-failure --group <gid> --member <id> --to <id|all> --level <n> --body <text>
+        # 补录失败消息（镜像行尾标 SEND-FAILED），exit 0
 ```
+
+镜像=便利品非事实源：send 成功后本地写失败仅 stderr 警告不改 exit 码（消息已进服务器账本）。
 
 ## 目录结构
 
 ```
 src/{main,lib,state,clock,error,doctor}.rs   顶层
+src/cli/         post 子命令：发信+本地镜像（mirror_line 纯函数钉死行格式）
 src/db/          打开+内嵌迁移（PRAGMA user_version，迁移前热备）
 src/store/       纯 SQLite 逻辑（groups/members/messages；时间一律注入 Clock）
 src/http/        axum 路由+成员鉴权（14 端点）
 tests/           集成测试（真 HTTP+随机端口+MockClock）+ scenarios/ 验收剧本
+docs/            DECISIONS.md / INVARIANTS.md / error-codes.md（错误码全表，一致性测试锁死）
 vrun.sh          测试门禁：VM 内执行（见上）
 ```

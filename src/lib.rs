@@ -1,6 +1,7 @@
 //! mhpigeon — 多 agent 会话通讯服务器（库入口）。
 //! 模块骨架：各模块为后续任务占位，当前为空实现。
 
+pub mod cli;
 pub mod clock;
 pub mod db;
 pub mod doctor;
