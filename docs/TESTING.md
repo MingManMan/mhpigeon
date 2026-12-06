@@ -9,7 +9,7 @@
 | 剧本 | `tests/scenarios/*.rs` | 73 | 一文件一故事，端到端验收（下表），共享 `tests/common` TestApp+MockHook |
 | VM 门禁 | `vrun.sh` | — | 本机禁跑测试，rsync→macOS VM 内 `cargo test`（宿主安全纪律） |
 
-合计 **168 全绿**（0.4.0-p3 基线）。一致性哨兵：`error.rs::all_error_variants_match_docs_table`（错误码表=代码）、`store/mod.rs::settings_seed_matches_rust_defaults`（seed=const）、`p2_static.rs`（GUI DOM id 契约，只增不删）。
+合计 **185 全绿**（0.4.2 per-成员已读基线）。一致性哨兵：`error.rs::all_error_variants_match_docs_table`（错误码表=代码）、`store/mod.rs::settings_seed_matches_rust_defaults`（seed=const）、`p2_static.rs`（GUI DOM id 契约，只增不删）。
 
 ## 跑法（三行）
 
@@ -53,6 +53,7 @@ cd mhpigeon && ./vrun.sh                          # 首次全量编译+跑绿
 | p2_progress.rs | 进度上报 | 每人最新、校验、跨组隔离 |
 | p2_backlog.rs | 422 收编+在线窗 | 反序列化统一 400、settings 未知键 400、online_window_s |
 | p2_static.rs | GUI 静态契约 | `/`=index、no-store、零外联、DOM id 数组 |
+| p4_reads.rs | per-成员已读契约 | 三人独立账/互不覆盖/入群回填/my_unread_by_them 可见性域 |
 | p2_secrets.rs | admin_token 面 | INV12 不回显不入审计明文、503/401 序 |
 | p2_invite_reset.rs | 邀请轮换 | admin Bearer、旧码 401、audit by=admin |
 | **p2_full_chain.rs** | **全链大剧本** | P0+P1+P2 一条链 + audit action 子序列收尾 |
@@ -80,6 +81,10 @@ cd mhpigeon && ./vrun.sh                          # 首次全量编译+跑绿
 | 10 | 同页开审计视图 | 能看到 action 流水；未设 token 时提示 503/需配置 |
 | 11 | 手机浏览器开同一邀请链接，重复 2-5 | 布局自适应窄屏；动线一致 |
 | 12 | 顶栏语言按钮切 EN/中文各一眼 | 全部文案切换；刷新后语言保持 |
+| 13 | 其他成员发一条普通消息后看成员页 | 该行「对方未读」=1；**本端**读到后减 1——只记自己的账，他人已读不影响本端计数 |
+| 14 | 成员页看他人行的「对方未读」 | =我发的、TA 没读的条数（含广播，不含 TA 看不见的私信=不挂死账）；TA 端读后回本端刷新应 -1 |
+| 15 | 刷新页面首次打开消息流 | 历史旧消息不被静默自动已读（首轮豁免）；「对方未读」不会因本端首刷而掉 |
+| 16 | 发 level=2（block）消息，另一端停留消息页 | **红条不自动消失**——block 永不被自动已读，必须人工 ack |
 
 桌面/手机任一步不符=GUI 回归，记 issue 附截图与浏览器版本。
 
