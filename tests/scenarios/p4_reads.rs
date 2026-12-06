@@ -55,20 +55,20 @@ fn status_my_unread_by_them_counts_others_reads() {
     let (gid, _, ms) = setup(&app, &["a", "b", "c"]);
     let (a, b, c) = (&ms[0], &ms[1], &ms[2]);
     let bc = send(&app, &gid, a, "bc1", None); // a 广播
-    send(&app, &gid, a, "dm-to-b", Some(b.0)); // a→b DM：spec SQL 无可见性谓词，c 也计入
-    // a 视角：b/c 各欠 a 发的 2 条
+    send(&app, &gid, a, "dm-to-b", Some(b.0)); // a→b DM（B 裁定：c 不可见→不计 c 账，死账根治）
+    // a 视角：b 欠 2（广播+DM 都可见）、c 欠 1（仅广播；他人间 DM 不挂死账）
     let sa = status(&app, &gid, a);
     assert_eq!(member(&sa, b.0)["my_unread_by_them"], json!(2), "b 未读 a 的 2 条");
-    assert_eq!(member(&sa, c.0)["my_unread_by_them"], json!(2), "c 未读 a 的 2 条（DM 也算）");
+    assert_eq!(member(&sa, c.0)["my_unread_by_them"], json!(1), "c 只欠可见的广播（B 裁定）");
     // 方向钉死：以 b 身份请求——b 没发过任何消息 → a/c 元素恒 0，与 b 欠 a 的 2 条无关
     let sb = status(&app, &gid, b);
     assert_eq!(member(&sb, a.0)["my_unread_by_them"], json!(0), "请求者 own sends 口径");
     assert_eq!(member(&sb, c.0)["my_unread_by_them"], json!(0));
-    // b ack 广播 1 条 → a 视角 b=1（DM 仍欠）、c 不受影响=2
+    // b ack 广播 1 条 → a 视角 b=1（DM 仍欠）、c 不受影响=1（per-成员账）
     ack(&app, &gid, b, bc);
     let sa2 = status(&app, &gid, a);
     assert_eq!(member(&sa2, b.0)["my_unread_by_them"], json!(1), "b 读了广播只剩 DM 欠账");
-    assert_eq!(member(&sa2, c.0)["my_unread_by_them"], json!(2), "c 与 b 的 ack 无关（per-成员账）");
+    assert_eq!(member(&sa2, c.0)["my_unread_by_them"], json!(1), "c 与 b 的 ack 无关（per-成员账）");
 }
 
 #[test]
