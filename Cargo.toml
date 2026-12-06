@@ -18,6 +18,11 @@ tracing-appender = "0.2"
 
 [dev-dependencies]
 tempfile = "3"
+# ureq 2.12 起 default 只剩 tls+gzip；send_json/into_json 需显式开 json feature。
+ureq = { version = "2", features = ["json"] }
+# 自引用 dev-dep：为集成测试（独立 crate，cfg(test) 不生效）启用 test-util，
+# 使 mhpigeon::clock::MockClock 可被 tests/ 使用。cargo 官方支持形态。
+mhpigeon = { path = ".", features = ["test-util"] }
 
 [features]
 test-util = []

@@ -5,7 +5,7 @@ use crate::error::{ApiError, ApiResult};
 use rusqlite::OptionalExtension;
 
 /// messages 表的 store 层行。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct Message {
     pub id: i64,
     pub group_id: String,
@@ -140,7 +140,7 @@ pub fn ack_one(
     let n = conn.execute(
         "UPDATE messages SET acked_at = ?1 \
          WHERE id = ?2 AND group_id = ?3 \
-           AND (to_member_id = ?4 OR from_member_id = ?4)",
+           AND (to_member_id IS NULL OR to_member_id = ?4 OR from_member_id = ?4)",
         rusqlite::params![clock.now_ms() as i64, msg_id, group_id, member_id],
     )?;
     if n == 0 {
@@ -271,6 +271,17 @@ mod tests {
         ack_one(&c, &gid, b, m.id, &ck).unwrap();
         let got = poll(&c, &gid, b, false, &ck).unwrap();
         assert_eq!(got[0].acked_at, Some(8888));
+        assert_eq!(unread_count(&c, &gid, b).unwrap(), 0);
+    }
+    #[test]
+    fn ack_one_broadcast_msg_sets_acked_at() {
+        // 回归：ack_one 的 WHERE 曾漏掉 to_member_id IS NULL 分支，广播消息 ack 报 404。
+        let (c, gid, inv, ck) = setup();
+        let a = member(&c, &inv, "a", &ck);
+        let b = member(&c, &inv, "b", &ck);
+        let m = send(&c, a, None, 0, "broadcast".into(), &ck).unwrap();
+        assert_eq!(unread_count(&c, &gid, b).unwrap(), 1);
+        ack_one(&c, &gid, b, m.id, &ck).unwrap();
         assert_eq!(unread_count(&c, &gid, b).unwrap(), 0);
     }
 }
