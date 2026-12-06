@@ -6,3 +6,5 @@
 - 2026-12-06 | Cargo.toml 加 [lints.cargo] unused_dependencies="allow" | cargo 1.100 新 lint 对骨架期未用依赖报 warn，-D warnings 门禁必挂 | 任务书预授权"按 lint 提示最小修正"；后续真实代码就位后评估移除（任务1 implementer 报告，控制者审查采纳）
 - 2026-12-06 | unread_count 口径 | 可见 ∧ id>位点 ∧ 未个体 ack（acked_at IS NULL）| ack_one（block 回执）不推进位点但要计为已读；与 poll(ack=true) 位点口径共存自洽（任务7 调和，控制者采纳）
 - 2026-12-06 | 错误码增补 | member_not_found(404)/kind_invalid(400)/message_not_found(404) | 实施期发现契约缺口即时定码（T6/T7），api.md 按全集写
+- 2026-12-06 | ack_one 可见性含广播（to IS NULL）| smoke 暴露 T7 漏广播分支 bug；广播/DM 统一"参与者可 ack"；acked_at 为消息级全局字段（P0 block 回执=群级一次 ack 全员可见）| T8 修复+回归测试
+- 2026-12-06 | 心跳口径 | 任意鉴权通过的 API 请求即心跳（更新 last_seen）| status 单独心跳的超集，实现更 DRY（T8）
