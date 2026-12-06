@@ -1,2 +1,5 @@
 /target
 /.pigeon-test/
+
+# CLI 消息镜像运行产物（post send 写 cwd/.mhpigeon/，勿入库）
+.mhpigeon/
