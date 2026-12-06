@@ -11,7 +11,7 @@
 set -u -o pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-LAB="${PIGEON_LAB:-/Users/mh/Documents/deepseek-harness/default-workspace/pigeon-lab}"
+LAB="${PIGEON_LAB:-/Users/mh/Documents/deepseek-harness/default-workspace/mhpigeon/.lab}"
 VM_SSH="${VM_SSH:-$LAB/vmsh}"                  # 通道命令："$VM_SSH" <test|node2> "<cmd>"
 VM_RSYNC="${VM_RSYNC:-}"                       # 置则整条替换 rsync 命令（默认 rsync -e ssh）
 KNOWN_HOSTS="${KNOWN_HOSTS:-$LAB/known_hosts}"

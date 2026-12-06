@@ -147,8 +147,8 @@ doctor 承诺零写入（READ ONLY 打开，不触发迁移、缺库不建库）
 ### E2. vrun 报「无 IP」/ `Host key verification failed` / VM 起不来 / VM 内装 rustup 超时
 
 - **症状**：`./vrun.sh` 连不上 VM；或新克隆的 VM 首连报 host key；或 `lume run` 第三台失败；或 provision 卡在 rustup 下载。
-- **原因**：四件独立小事：①VM 重启/DHCP 换 IP 后没刷 `pigeon-lab/hosts.conf`（「无 IP」=忘了 `vmsh refresh`）；②新 VM 没注入宿主公钥；③**macOS 同时最多 2 台 VM**（系统虚拟化硬限）；④VM 内境外直连超时，rustup/crate 源必须走 **rsproxy.cn 镜像**（provision.sh 已内置）。
-- **处置**：按 docs/TESTING.md「测试 VM（Lume）重建步骤」逐条走：`vmsh refresh` 刷 IP → `expect pigeon-lab/expect_ssh_copy.exp <IP>` 注公钥 → 重建前先 `lume stop` 掉闲置 VM。旧文档提到的 `setup-test-vm.sh` 已不在盘上，以 TESTING.md 为现行权威。
+- **原因**：四件独立小事：①VM 重启/DHCP 换 IP 后没刷 `.lab/hosts.conf`（「无 IP」=忘了 `vmsh refresh`）；②新 VM 没注入宿主公钥；③**macOS 同时最多 2 台 VM**（系统虚拟化硬限）；④VM 内境外直连超时，rustup/crate 源必须走 **rsproxy.cn 镜像**（provision.sh 已内置）。
+- **处置**：按 docs/TESTING.md「测试 VM（Lume）重建步骤」逐条走：`vmsh refresh` 刷 IP → `expect .lab/expect_ssh_copy.exp <IP>` 注公钥 → 重建前先 `lume stop` 掉闲置 VM。旧文档提到的 `setup-test-vm.sh` 已不在盘上，以 TESTING.md 为现行权威。
 - 出处：AGENTS.md 已知坑区、docs/TESTING.md §测试 VM 重建步骤+注记。
 
 ### E3. e2e 跑完 VM 里残留一个 `sleep 3600` 杀不掉

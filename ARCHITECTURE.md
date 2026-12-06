@@ -1,6 +1,6 @@
 # ARCHITECTURE.md — mhpigeon 架构与设计承诺
 
-> 读者=未来接手维护的陌生 AI（用户不读代码只读文档）。用法：改行为前先读本页「设计承诺」+ `docs/INVARIANTS.md` + `AGENTS.md` 红线；改语义须记 `docs/DECISIONS.md`。上位规格=workspace 根 `mhpigeon-spec.md`（R1–R7）。本文只写已实现的真相，不写愿景。
+> 读者=未来接手维护的陌生 AI（用户不读代码只读文档）。用法：改行为前先读本页「设计承诺」+ `docs/INVARIANTS.md` + `AGENTS.md` 红线；改语义须记 `docs/DECISIONS.md`。上位规格=`docs/SPEC.md`（R1–R7）。本文只写已实现的真相，不写愿景。
 
 ## 模块职责图
 

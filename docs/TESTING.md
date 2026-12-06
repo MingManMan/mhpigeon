@@ -21,14 +21,14 @@ VM=node2 ./vrun.sh   # 换 VM（VM 名=vmsh 的 <dev|test|node2>）
 
 ## 测试 VM（Lume）重建步骤
 
-资产在 workspace 的 `pigeon-lab/`（**仓库外**，vmsh/provision.sh/expect_ssh_copy.exp/hosts.conf/known_hosts），VM 磁盘在 `~/.lume`。形态：macOS VM，8 CPU / 8 GB / 80 GB 盘，NAT（192.168.64.x），用户 `lume`（密码 `lume`）。
+资产在仓库内 `.lab/`（**本机专用，.gitignore 不入公开仓**，vmsh/provision.sh/expect_ssh_copy.exp/hosts.conf/known_hosts），VM 磁盘在 `~/.lume`。形态：macOS VM，8 CPU / 8 GB / 80 GB 盘，NAT（192.168.64.x），用户 `lume`（密码 `lume`）。
 
 ```bash
 lume clone <某台装好 macOS 的源 VM> pigeon-test   # 克隆（lume v0.6.1 位置参数）
 lume run pigeon-test &                            # 启动，等登录桌面
-../pigeon-lab/vmsh refresh                        # 刷新 hosts.conf 里各 VM 当前 IP
-../pigeon-lab/vmsh test 'bash -s' < ../pigeon-lab/provision.sh   # 装 CLT+rustup，幂等
-cd .. && expect pigeon-lab/expect_ssh_copy.exp $(grep '^pigeon-test=' pigeon-lab/hosts.conf | cut -d= -f2)  # 注宿主公钥
+.lab/vmsh refresh                        # 刷新 hosts.conf 里各 VM 当前 IP
+.lab/vmsh test 'bash -s' < .lab/provision.sh   # 装 CLT+rustup，幂等
+expect .lab/expect_ssh_copy.exp $(grep "^pigeon-test=" .lab/hosts.conf | cut -d= -f2)  # 注宿主公钥
 cd mhpigeon && ./vrun.sh                          # 首次全量编译+跑绿
 ```
 
@@ -67,7 +67,7 @@ cd mhpigeon && ./vrun.sh                          # 首次全量编译+跑绿
 
 ```bash
 ./scripts/e2e-lume.sh          # 全跑；结果=宿主 .pigeon-test/e2e-lume-result.txt + VM 内留副本
-E2E_RESULT_OUT=/tmp/r.txt PIGEON_LAB=/path/pigeon-lab ./scripts/e2e-lume.sh   # 可覆盖项：VM_SSH/VM_RSYNC/BIN/TEST_IP/NODE2_IP
+E2E_RESULT_OUT=/tmp/r.txt PIGEON_LAB=/path/.lab ./scripts/e2e-lume.sh   # 可覆盖项：VM_SSH/VM_RSYNC/BIN/TEST_IP/NODE2_IP
 ```
 
 红线与环境纪律：宿主**零监听端口、零动既有进程**（VM 内 kill 一律走 VM 侧执行——VM pid 拿到宿主上 kill 是错误且危险动作）；server 端口仅 test VM 8471（占则 8472-8479 脚本自探）；VM 内数据全部隔离 `~/pigeon-e2e/`，重跑前脚本自动 rm 重建，跑完**保留不删**供复盘；进程清理只认本任务 pidfile/pkill 特征串（`mhpigeon serve|poll`、`relayd.py`）。已知不可杀残留：幕5 driver 进入 `exec sleep 3600` 阶段后 cmdline 不含特征串，孤儿 sleep 无害（不占端口/数据），VM 重启即清。
@@ -130,5 +130,5 @@ E2E_RESULT_OUT=/tmp/r.txt PIGEON_LAB=/path/pigeon-lab ./scripts/e2e-lume.sh   # 
 4. 上表 GUI 人工清单桌面+手机各一遍。
 5. 改动读路径 → INV02 站点全集比对（INVARIANTS.md）；改错误码 → error-codes.md 同 PR。
 
-## 陌生机器配 VM 测试通道（vmsh-lite，零 pigeon-lab 依赖）
+## 陌生机器配 VM 测试通道（vmsh-lite，零外部 lab 依赖）
 测试通道只需要三样：①ssh 可达的 Linux/macOS VM ②`~/.pigeon-vm/hosts` 一行 `test=<ip>`（可用环境变量 VM_HOSTS 换路径）③该 VM 的 host key 进 `~/.pigeon-vm/known_hosts`（`ssh-keyscan -H <ip> >> ~/.pigeon-vm/known_hosts`）+ 免密（`ssh-copy-id lume@<ip>`）。VM 内装好 rustup/cargo 即可 `./vrun.sh`。VM_SSH=<外部工具路径> 可指回外部工具，但须实现 `sshopt` 子命令（外部旧版 vmsh 无此子命令——vrun 遇 sshopt 失败自动回退内置默认 ssh 选项不崩，但 known_hosts 以回退默认生效可能与外部工具行为不同，建议直接用 lite）。Lume 环境提示：VM 间 NAT 隔离互不可达（见「多机 e2e」节），单机测试通道不受影响。

@@ -1,6 +1,6 @@
 # mhpigeon 维护者手册（AI 必读）
 
-单二进制多 agent 群聊服务器：Rust + axum + rusqlite(bundled) + 单 SQLite 文件。上位规格在仓库外（当前 workspace 的 mhpigeon-spec.md），本文件自足可用。
+单二进制多 agent 群聊服务器：Rust + axum + rusqlite(bundled) + 单 SQLite 文件。上位规格在 `docs/SPEC.md`（已入库），通用工作方法在 `docs/METHODS.md`，本文件自足可用。
 
 ## 红线（违反=返工）
 1. **本机禁跑 `cargo test`**——一切测试经 `./vrun.sh`（rsync→测试 VM 内执行，宿主安全纪律）。本机只允许 `cargo check` / `cargo clippy --all-targets -- -D warnings`。

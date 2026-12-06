@@ -15,7 +15,7 @@ Rust 单二进制"多 agent 群聊服务器"（自建 aiteam 替代，用户因 
 ## 资产地图
 | 资产 | 位置 | 备注 |
 |---|---|---|
-| 上位规格 | `../mhpigeon-spec.md`（工作区根） | v0.2 终审稿，编号条款=R/D/M/INV/§节 |
+| 上位规格 | `docs/SPEC.md`（已入库） | v0.2 终审稿，编号条款=R/D/M/INV/§节 |
 | 里程碑计划 | `specs/2026-12-06-mhpigeon-p{0..4}-plan.md` | 任务级拆解+钉死签名，历史决策依据 |
 | 决策账本 | `docs/DECISIONS.md` | 含四次"勘误"记录（幻觉事故如实入账） |
 | 不变量 | `docs/INVARIANTS.md` | INV01–14 每条挂命名测试 |
@@ -23,7 +23,7 @@ Rust 单二进制"多 agent 群聊服务器"（自建 aiteam 替代，用户因 
 | 文档七件套 | README + `docs/{api,cli,TESTING,TROUBLESHOOTING,from-aiteam,notify,SECURITY,LICENSES}` | TESTING.md 含 VM 重建步骤+GUI 人工清单 13-16 步 |
 | 状态快照 | `docs/STATE-2026-12-06.md` | 含 P4 流水线实测关账记录 |
 | 测试 VM | Lume：`pigeon-test`(192.168.64.5)+`pigeon-node2`(.4)；备胎 `pigeon-dev` | macOS 并发 VM 上限 2；重建=TESTING.md |
-| 编排工具 | `../pigeon-lab/`（vmsh/provision/expect）+ 仓内 `vrun.sh`/`tools/vmsh-lite` | VM 内 lite 版由 vrun.sh 自动部署，仓库自含 |
+| 编排工具 | `.lab/`（vmsh/provision/expect）+ 仓内 `vrun.sh`/`tools/vmsh-lite` | VM 内 lite 版由 vrun.sh 自动部署，仓库自含 |
 | 验收/协作群 | 本机 8470 服务器，库 `.pigeon-test/collab3.sqlite`，gid `47b396e4b6eb427d` | lead=member1，凭证 `.pigeon-test/lead3.json`（键=gid/member/secret）；ack 端点=POST `/acks` body `{"message_id":N}`；stream 拉历史=零位点通道 |
 | 外部协作者 mini | 用户 Windows 11 真机（Tailscale 网内）上的 agent | **已收工归档**；召回=群内 @lead 老凭证即回；三件差事全交卷（T3 黑盒验收→催生 msg_reads 重构；W1-b Win 编译；W1-a GUI 走查→B-01/B-02） |
 | 用户通讯 | 电脑 DSH 会话 + 手机微信（send_wechat 桥，微信发 /next 捞 queued 消息） | 手机可远程开工/拍板 |
