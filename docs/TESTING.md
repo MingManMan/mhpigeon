@@ -129,3 +129,6 @@ E2E_RESULT_OUT=/tmp/r.txt PIGEON_LAB=/path/pigeon-lab ./scripts/e2e-lume.sh   # 
 3. `cargo run -- doctor --db <生产库副本> --json` 只读体检通过（INV04）。
 4. 上表 GUI 人工清单桌面+手机各一遍。
 5. 改动读路径 → INV02 站点全集比对（INVARIANTS.md）；改错误码 → error-codes.md 同 PR。
+
+## 陌生机器配 VM 测试通道（vmsh-lite，零 pigeon-lab 依赖）
+测试通道只需要三样：①ssh 可达的 Linux/macOS VM ②`~/.pigeon-vm/hosts` 一行 `test=<ip>`（可用环境变量 VM_HOSTS 换路径）③该 VM 的 host key 进 `~/.pigeon-vm/known_hosts`（`ssh-keyscan -H <ip> >> ~/.pigeon-vm/known_hosts`）+ 免密（`ssh-copy-id lume@<ip>`）。VM 内装好 rustup/cargo 即可 `./vrun.sh`。VM_SSH=<外部工具路径> 可切回旧 pigeon-lab/vmsh（接口形状：`<name> <cmd>` / `ip <name>` / `sshopt`）。Lume 环境提示：VM 间 NAT 隔离互不可达（见「多机 e2e」节），单机测试通道不受影响。
