@@ -8,13 +8,17 @@ use crate::error::{ApiError, ApiResult};
 
 /// INV14 候选谓词唯一文本源（plan/purge 两处同函数生成=逐字同源，承 INV02 纪律类比；
 /// 改一处必同步）。表别名限定是 JOIN 下消歧必需（groups 同有 created_at，裸列=ambiguous，
-/// VM 实测）——语义钉死不变：未回执 block 被 NOT 支整体排除；level<2 或已 ack 到期照删。
-/// D-READ-c 后 acked_at 列冻结停写（恒 NULL），闭环事实源=msg_reads：任一成员有读行=已回执
-/// （承旧"任何人 ack 即闭环"全局单点的最小语义迁移；per-成员精细账=D-READ-c ①-④站点职责）。
+/// VM 实测）。D2 裁定（D-READ-c 延伸）：block 保护账=per-成员目标集——广播=存在未读的
+/// 非发送者成员；DM=收件人无读行；solo 群广播目标集空=vacuous 可删。与
+/// blocks_awaited/pending 谓词同源 CASE 形制（blocks.rs 镜像）。
 fn candidate_where(alias: &str) -> String {
     format!(
-        "{alias}.created_at < ?1 AND NOT ({alias}.level = 2 AND NOT EXISTS \
-         (SELECT 1 FROM msg_reads r WHERE r.message_id = {alias}.id))"
+        "{alias}.created_at < ?1 AND NOT ({alias}.level = 2 AND CASE \
+         WHEN {alias}.to_member_id IS NULL THEN EXISTS \
+         (SELECT 1 FROM members mm WHERE mm.group_id = {alias}.group_id AND mm.id != {alias}.from_member_id \
+          AND NOT EXISTS (SELECT 1 FROM msg_reads r WHERE r.message_id = {alias}.id AND r.member_id = mm.id)) \
+         ELSE NOT EXISTS (SELECT 1 FROM msg_reads r WHERE r.message_id = {alias}.id AND r.member_id = {alias}.to_member_id) \
+         END)"
     )
 }
 
