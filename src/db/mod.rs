@@ -48,7 +48,7 @@ fn hot_backup_if_upgrade_pending(path: &Path) -> Result<()> {
     drop(conn); // 备份与后续写入之前释放临时连接
     if need_backup {
         // rusqlite 0.32 无 From<std::io::Error>，手工映射为 SQLITE_IOERR 失败。
-        fs::copy(path, path.with_extension("bak-pre1")).map_err(|e| {
+        fs::copy(path, backup_dest(path)).map_err(|e| {
             rusqlite::Error::SqliteFailure(
                 rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR),
                 Some(format!("pre-migration backup copy failed: {e}")),
@@ -56,6 +56,22 @@ fn hot_backup_if_upgrade_pending(path: &Path) -> Result<()> {
         })?;
     }
     Ok(())
+}
+
+/// 热备目标名：全名追加 `.bak-pre1`（with_extension 会吞 `foo.db` 的扩展名——BACKLOG P4）；
+/// 撞名按 `.1/.2` 递增另存，绝不覆盖既有备份（fs::copy 默认静默覆盖=数据隐患）。
+/// 序号域 u32 耗尽不可达（每次迁移至多产一备），expect 仅作类型收敛。
+fn backup_dest(path: &std::path::Path) -> std::path::PathBuf {
+    let base = std::path::PathBuf::from(format!("{}.bak-pre1", path.display()));
+    if !base.exists() {
+        return base;
+    }
+    (1u32..)
+        .find_map(|i| {
+            let cand = std::path::PathBuf::from(format!("{}.bak-pre1.{}", path.display(), i));
+            (!cand.exists()).then_some(cand)
+        })
+        .expect("backup suffix space exhausted")
 }
 
 /// 应用单条迁移：一条迁移 = 一个事务，**user_version 推进同 tx 原子提交**
@@ -150,10 +166,45 @@ mod tests {
             .unwrap();
         assert_eq!(legacy, 1, "迁移不得动旧表数据");
         assert!(
-            p.with_extension("bak-pre1").exists(),
-            "ver=0 陌生库必须热备后才迁移"
+            std::path::PathBuf::from(format!("{}.bak-pre1", p.display())).exists(),
+            "ver=0 陌生库必须热备后才迁移（全名保留：foo.db -> foo.db.bak-pre1）"
         );
     }
+    #[test]
+    fn hot_backup_keeps_full_filename_and_never_clobbers() {
+        // BACKLOG P4：with_extension 会把 foo.db 的备份写成 foo.bak-pre1（吞扩展名），
+        // 且 fs::copy 静默覆盖既有备份文件。两处一并根治：全名追加 + 撞名递增序号。
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("foo.db");
+        {
+            let c = rusqlite::Connection::open(&p).unwrap();
+            c.execute_batch("CREATE TABLE legacy(x); INSERT INTO legacy VALUES(1);").unwrap();
+        }
+        let _ = open(&p).unwrap();
+        let bak1 = std::path::PathBuf::from(format!("{}.bak-pre1", p.display()));
+        assert!(bak1.exists(), "备份必须保留全名 foo.db.bak-pre1，不得吞成 foo.bak-pre1");
+        assert!(!d.path().join("foo.bak-pre1").exists(), "旧命名不得再出现");
+    }
+
+    #[test]
+    fn backup_dest_appends_suffix_and_never_clobbers() {
+        // 纯函数面钉死递增逻辑（open 路径的二次触发不可造=迁移版本幂等设计，
+        // 已迁移库回退 user_version=0 再开会 CREATE TABLE 撞表——属设计特性，
+        // restore 必须整文件替换，TROUBLESHOOTING 立此存照）。
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("foo.db");
+        std::fs::write(&p, b"db").unwrap();
+        let base = backup_dest(&p);
+        assert_eq!(base, std::path::PathBuf::from(format!("{}.bak-pre1", p.display())));
+        std::fs::write(&base, b"first").unwrap();
+        let second = backup_dest(&p);
+        assert_eq!(second, std::path::PathBuf::from(format!("{}.bak-pre1.1", p.display())));
+        std::fs::write(&second, b"second").unwrap();
+        assert_eq!(backup_dest(&p), std::path::PathBuf::from(format!("{}.bak-pre1.2", p.display())));
+        assert_eq!(std::fs::read(&base).unwrap(), b"first", "既有备份绝不覆盖");
+        assert!(!d.path().join("foo.bak-pre1").exists(), "旧吞扩展名命名永不再出现");
+    }
+
     #[test]
     fn migration_failure_leaves_no_partial_state() {
         // 终审 Minor②：一条迁移=一个事务，半途失败零残留。
@@ -214,7 +265,7 @@ mod tests {
             ).unwrap();
             assert_eq!(n, 1, "002 表 {t} 应存在");
         }
-        assert!(p.with_extension("bak-pre1").exists(), "v1→v2 升级前应热备");
+        assert!(std::path::PathBuf::from(format!("{}.bak-pre1", p.display())).exists(), "v1→v2 升级前应热备");
     }
     #[test]
     fn open_migrates_v3_db_to_v4_with_windows_table() {
@@ -239,6 +290,6 @@ mod tests {
             |r| r.get(0),
         ).unwrap();
         assert_eq!(pk, 2, "windows 主键应为 (group_id,name) 复合两列");
-        assert!(p.with_extension("bak-pre1").exists(), "v3→v4 升级前应热备（热备面回归）");
+        assert!(std::path::PathBuf::from(format!("{}.bak-pre1", p.display())).exists(), "v3→v4 升级前应热备（热备面回归）");
     }
 }
