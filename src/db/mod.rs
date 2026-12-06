@@ -35,7 +35,7 @@ fn hot_backup_if_upgrade_pending(path: &Path) -> Result<()> {
         |r| r.get(0),
     )?;
     drop(conn); // 备份与后续写入之前释放临时连接
-    if ver > 0 && ver < SCHEMA_VERSION && tables > 0 {
+    if ver < SCHEMA_VERSION && tables > 0 {
         // rusqlite 0.32 无 From<std::io::Error>，手工映射为 SQLITE_IOERR 失败。
         fs::copy(path, path.with_extension("bak-pre1")).map_err(|e| {
             rusqlite::Error::SqliteFailure(
@@ -122,9 +122,9 @@ mod tests {
         assert!(open(&p).is_err());
     }
     #[test]
-    fn legacy_v0_db_migrated_without_backup() {
-        // P1 语义变更：热备触发条件改为 0 < ver < SCHEMA_VERSION——
-        // ver=0 的陌生旧库直接迁移到当前版，不再产生 .bak-pre1。
+    fn legacy_v0_db_migrated_with_backup() {
+        // 控制者裁定（终审语义）：热备保护对象=一切待升级的既有库，
+        // 与版本号无关——ver=0 陌生库同样先 .bak-pre1 再迁移。
         let (_d, p) = tmp();
         {   // 伪造一个"存在但未经迁移"的旧库（user_version=0 且有表）
             let c = rusqlite::Connection::open(&p).unwrap();
@@ -137,8 +137,8 @@ mod tests {
             .unwrap();
         assert_eq!(legacy, 1, "迁移不得动旧表数据");
         assert!(
-            !p.with_extension("bak-pre1").exists(),
-            "ver=0 陌生库不再热备（P1 语义变更，见 DECISIONS）"
+            p.with_extension("bak-pre1").exists(),
+            "ver=0 陌生库必须热备后才迁移"
         );
     }
     #[test]
