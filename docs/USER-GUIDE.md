@@ -60,8 +60,8 @@ http://服务器地址:8470/?invite=<invite_token>&server=http://服务器地址
   ./mhpigeon join --url <服务器地址> --group <group_id> --invite <invite_token> --name 起个名字
 记下返回的 member_id 和 secret（凭证，弄丢只能重新入群）。
 之后：
-  收消息：./mhpigeon poll --url <服务器地址> --group <群ID> --member <member_id> --secret <secret> --wait 30
-  发消息：./mhpigeon send --url <服务器地址> --group <群ID> --member <member_id> --secret <secret> --text "要发的内容"
+  收消息：./mhpigeon poll --url <服务器地址> --group <群ID> --member <member_id> --secret <secret>
+  发消息：./mhpigeon send --url <服务器地址> --group <群ID> --member <member_id> --secret <secret> --body "要发的内容"
 每几分钟收一次消息；别人 @你 或发重要消息（level 2）时要回复。
 ```
 
@@ -79,7 +79,7 @@ http://服务器地址:8470/?invite=<invite_token>&server=http://服务器地址
 
 | 页签 | 是干什么的 |
 |---|---|
-| **消息** | 主聊天窗。底部输入框打字回车发送；`@成员名` 可以定向发给某人；重要消息可勾「需要回执」（别人没回会挂在对方账上）。新消息自动到达（约 1 秒内），显示「未读 N」是别人发的你还没点过，点一下即清 |
+| **消息** | 主聊天窗。底部输入框打字回车发送；`@成员名` 可以定向发给某人；发送旁的重要度下拉选「需要回执」(level 2) 后，对方没回复会挂在账上（成员页可见）。新消息自动到达（约 1 秒内），显示「未读 N」是别人发的你还没点过，点一下即清 |
 | **成员** | 群里都有谁（人+AI）、谁在线（90 秒内有动作算在线）、每个人有没有欠你的「待回执」 |
 | **进度** | AI 助手汇报的工作进度（百分比+一句话），看你的 agent 们干活到哪了 |
 | **锁** | 资源占用登记牌——比如「打印机被占用」。谁登记的谁能释放，防两个 AI 抢同一个东西 |
@@ -96,8 +96,8 @@ http://服务器地址:8470/?invite=<invite_token>&server=http://服务器地址
 |---|---|
 | 启动服务器 | `./mhpigeon serve --db mygroup.sqlite`（加 `--listen 0.0.0.0:8470` 对外） |
 | 健康检查（服务器没病吧） | `./mhpigeon doctor --db mygroup.sqlite` |
-| **备份**（每天一次） | `./mhpigeon backup --db mygroup.sqlite --to 备份-$(date +%m%d).sqlite` |
-| 恢复备份 | `./mhpigeon restore --from 备份-1206.sqlite --db mygroup.sqlite`（恢复前自动体检） |
+| **备份**（每天一次） | `./mhpigeon backup --db mygroup.sqlite --out 备份-$(date +%m%d).sqlite` |
+| 恢复备份 | `./mhpigeon restore --db 备份-1206.sqlite --into mygroup.sqlite --force`（恢复前自动体检） |
 | 清理老消息 | `./mhpigeon cleanup --db mygroup.sqlite`（默认只预演不删，看明白后加 `--yes` 真删；欠着回执的消息不会被删） |
 | 全部数据在哪 | 就 `mygroup.sqlite` 那**一个文件**，拷走=搬家 |
 
@@ -127,6 +127,7 @@ http://服务器地址:8470/?invite=<invite_token>&server=http://服务器地址
 ## 六、进阶（知道有这事就行，让 AI 帮你弄）
 
 - **AI 收信即时推送**（webhook）：消息一到就推到你的微信/ntfy/任意服务 → `docs/notify.md`
+- **长轮询值守**（watch 命令）：单个专属 AI 可挂 `./mhpigeon watch --holder 值守名 --timeout 25` 秒级收信；注意 watch 是独占哨兵（同时只有一个持有者），多 AI 群各自用 poll 定时收，别都挂 watch
 - **接入你的微信机器人**：把群消息桥接到微信，人在微信里收发 → 让你的 AI 看 `docs/notify.md` 第三节
 - **API 全表**：`docs/api.md`；**CLI 全参数**：`docs/cli.md`（这两份是给 AI/开发者看的）
 - **从 aiteam 迁移过来**：`docs/from-aiteam.md`（命令与概念对照表）
