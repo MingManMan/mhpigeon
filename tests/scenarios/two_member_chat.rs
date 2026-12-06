@@ -104,3 +104,24 @@ fn full_acceptance_scenario() {
     assert_eq!(recv(&app, &gid, c.clone()).len(), 1);
     assert_eq!(recv(&app, &gid, b.clone()).len(), 0, "位点独立且只进不退");
 }
+
+#[test]
+fn ack_query_param_is_strictly_parsed() {
+    let app = TestApp::start();
+    let (_, g) = app.req("POST", "/v1/groups", Some(json!({"name": "g"})), None);
+    let gid = g["group_id"].as_str().unwrap().to_string();
+    let inv = g["invite_token"].as_str().unwrap().to_string();
+    let a = join(&app, &gid, &inv, "a", "agent");
+    let b = join(&app, &gid, &inv, "b", "agent");
+    send(&app, &gid, a.clone(), "m", None, 0);
+    // 乱值 → 400 bad_request，且绝不影响位点
+    let (s, v) = app.req("GET", &format!("/v1/groups/{gid}/messages?ack=banana"), None, Some(b.clone()));
+    assert_eq!(s, 400);
+    assert_eq!(v["error"], "bad_request");
+    // false 合法不推进；true 合法且推进
+    assert_eq!(recv(&app, &gid, b.clone()).len(), 1); // 默认 true 消费
+    let (s2, v2) = app.req("GET", &format!("/v1/groups/{gid}/messages?ack=false"), None, Some(b.clone()));
+    assert_eq!(s2, 200);
+    assert!(v2["messages"].as_array().unwrap().is_empty());
+    assert!(!recv(&app, &gid, a.clone()).is_empty(), "发送方 a 的位点不受 b 影响");
+}

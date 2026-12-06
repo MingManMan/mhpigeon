@@ -13,6 +13,7 @@ pub enum ApiError {
     SlotTaken,
     RateLimited,
     MessageTooLarge,
+    BadRequest,
     Db(String),
 }
 
@@ -30,6 +31,7 @@ impl ApiError {
             Self::SlotTaken => "slot_taken",
             Self::RateLimited => "rate_limited",
             Self::MessageTooLarge => "message_too_large",
+            Self::BadRequest => "bad_request",
             Self::Db(_) => "db_error",
         }
     }
@@ -39,7 +41,7 @@ impl ApiError {
             Self::GroupNotFound | Self::MemberNotFound | Self::MessageNotFound => 404,
             Self::NameTaken | Self::LeaseHeld | Self::SlotTaken => 409,
             Self::RateLimited => 429,
-            Self::MessageTooLarge | Self::KindInvalid => 400,
+            Self::MessageTooLarge | Self::KindInvalid | Self::BadRequest => 400,
             Self::Db(_) => 500,
         }
     }
@@ -82,6 +84,8 @@ mod tests {
     #[test]
     fn status_mapping() {
         assert_eq!(ApiError::MessageTooLarge.status(), 400);
+        assert_eq!(ApiError::BadRequest.code(), "bad_request");
+        assert_eq!(ApiError::BadRequest.status(), 400);
         assert_eq!(ApiError::MemberSecretInvalid.status(), 401);
         assert_eq!(ApiError::InviteInvalid.status(), 401);
         assert_eq!(ApiError::GroupNotFound.status(), 404);

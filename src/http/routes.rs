@@ -8,7 +8,7 @@ use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::error::ApiResult;
+use crate::error::{ApiError, ApiResult};
 use crate::http::auth::MemberCtx;
 use crate::state::AppState;
 
@@ -88,8 +88,12 @@ pub async fn get_messages(
     ctx: MemberCtx,
     Query(q): Query<HashMap<String, String>>,
 ) -> ApiResult<Json<Value>> {
-    // ack 缺省视为 true；只要不是显式 "false" 就推进读位点。
-    let ack = q.get("ack").is_none_or(|v| v.as_str() != "false");
+    // ack 缺省 true；仅认 "true"/"false"，其余值一律 400——静默消费位点（INV01 语境）危险。
+    let ack = match q.get("ack").map(String::as_str) {
+        None | Some("true") => true,
+        Some("false") => false,
+        _ => return Err(ApiError::BadRequest),
+    };
     let db = state.db.lock().await;
     let msgs = crate::store::messages::poll(&db, &ctx.gid, ctx.member_id, ack, &*state.clock)?;
     Ok(Json(json!({ "messages": msgs })))

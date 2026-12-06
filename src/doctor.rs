@@ -103,7 +103,18 @@ pub fn run_checks(conn: &Connection) -> DoctorReport {
 
 /// CLI 入口：打开库（失败→单条 db_openable 失败报告，不 panic），成功则跑 run_checks。
 pub fn run_cli(db_path: &std::path::Path) -> DoctorReport {
-    match crate::db::open(db_path) {
+    if !db_path.exists() {
+        return new_report(vec![Check {
+            name: "db_exists",
+            ok: false,
+            detail: format!("no database at {}", db_path.display()),
+        }]);
+    }
+    // 只读打开：doctor 承诺零写入——不触发迁移/WAL/热备，缺库不凭空创建。
+    match rusqlite::Connection::open_with_flags(
+        db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ) {
         Ok(conn) => run_checks(&conn),
         Err(e) => new_report(vec![Check {
             name: "db_openable",
@@ -140,14 +151,31 @@ mod tests {
     }
     #[test]
     fn run_cli_unopenable_db_is_single_failed_check() {
-        // 回归：垃圾文件走 run_cli 兜底——不 panic，单条 db_openable 失败报告。
+        // 回归：垃圾文件走 run_cli——不 panic，全检查项失败（只读打开惰性读取头，
+        // 错误在各 PRAGMA/查询点显现，报告逐项失败并含 sqlite 错误 detail）。
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("bad.sqlite");
         std::fs::write(&p, b"junk not sqlite").unwrap();
         let report = run_cli(&p);
         assert!(!report.all_pass());
-        assert_eq!(report.checks.len(), 1);
-        assert_eq!(report.checks[0].name, "db_openable");
-        assert!(!report.checks[0].ok);
+        assert!(report.checks.iter().all(|c| !c.ok), "垃圾库应逐项全失败: {:?}", report.checks);
+        assert!(!report.checks[0].detail.is_empty());
+    }
+    #[test]
+    fn doctor_fails_on_missing_file() {
+        let d = tempfile::tempdir().unwrap();
+        let missing = d.path().join("nope.sqlite");
+        let report = run_cli(&missing);
+        assert!(!report.all_pass());
+        assert!(!missing.exists(), "doctor 不得创建数据库文件");
+    }
+    #[test]
+    fn doctor_reads_existing_db_without_side_effects() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("db.sqlite");
+        drop(crate::db::open(&p).unwrap());
+        let report = run_cli(&p);
+        assert!(report.all_pass(), "checks={:?}", report.checks);
+        assert!(!p.with_extension("bak-pre1").exists(), "doctor 只读，不得产生热备写入");
     }
 }

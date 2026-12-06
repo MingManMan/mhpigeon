@@ -8,3 +8,8 @@
 - 2026-12-06 | 错误码增补 | member_not_found(404)/kind_invalid(400)/message_not_found(404) | 实施期发现契约缺口即时定码（T6/T7），api.md 按全集写
 - 2026-12-06 | ack_one 可见性含广播（to IS NULL）| smoke 暴露 T7 漏广播分支 bug；广播/DM 统一"参与者可 ack"；acked_at 为消息级全局字段（P0 block 回执=群级一次 ack 全员可见）| T8 修复+回归测试
 - 2026-12-06 | 心跳口径 | 任意鉴权通过的 API 请求即心跳（更新 last_seen）| status 单独心跳的超集，实现更 DRY（T8）
+- 2026-12-06 | 鉴权形态=MemberCtx FromRequestParts 提取器 | 偏离计划"显式 helper"原话，防漏端点更优（终审认可）；require_member 仍为显式函数供复用 | T8 实施，终审补记
+- 2026-12-06 | store 签名强化 | join 按 invite 入群返 (Member,secret)；heartbeat/get_member +group_id 参数、返 ApiResult | 防跨群误用，终审认可，补记
+- 2026-12-06 | HTTP 形态定稿 | POST 创建/入群返 200（非 201）、healthz=Json("ok")、acks={} | 计划钉死原话偏离，REST 简化取向，客户端从简；以 README API 表为准
+- 2026-12-06 | `?ack` 仅认 true/false 其余 400 bad_request（新增通用码） | 终审 Important⑤：静默消费位点危险；P1 通用参数错误复用 bad_request | 终审后修复
+- 2026-12-06 | doctor 只读化 | open_with_flags(READ_ONLY)+缺库 fail 短路，承诺零写入(INV04)；垃圾库报告改为逐项 4 失败（sqlite 惰性读头，detail 更全） | 终审 Important①：假阳性修复
