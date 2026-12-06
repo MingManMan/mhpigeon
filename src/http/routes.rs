@@ -1,5 +1,5 @@
-//! 15 个 handler：全部 Json 进出；DB 一律经 `state.db.lock().await`（单写者 by design）。
-//! 例外：watch 长轮询按轮次取锁（每轮 lock→poll→drop→sleep），绝不持锁跨 sleep。
+//! 16 个 handler：全部 Json 进出；DB 一律经 `state.db.lock().await`（单写者 by design）。
+//! 例外：watch/stream 长轮询按轮次取锁（每轮 lock→读→drop→sleep），绝不持锁跨 sleep。
 //! store 错误经 ApiError 的 IntoResponse 自动输出 {"error": code}。
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -245,6 +245,51 @@ pub async fn watch(
             let db = state.db.lock().await;
             crate::store::leases::acquire(&db, &ctx.gid, ctx.member_id, holder, ttl, &*state.clock)?;
         }
+    }
+}
+
+/// stream 长轮询（P2-1 D-P2-a，GUI 实时底座）：免租约只读流——store::stream 不碰
+/// cursors，与 poll 位点（INV01）完全隔离，也无 watch 的"一格一哨"排队。
+/// after 必填（缺失/非数字/负数→400）且每轮取同一入参值——无位点漂移，客户端自持游标。
+/// timeout 缺省 25s，严格解析同 watch（非数字/非有限→400），clamp 0.05..=60。
+/// 等待预算用 std::time::Instant 墙钟 deadline，仅作循环退出条件，非业务时间源。
+/// 锁纪律：每轮 lock→stream→drop，绝不持锁跨 sleep（承 watch 同款注释）。
+pub async fn stream_messages(
+    State(state): State<Arc<AppState>>,
+    ctx: MemberCtx,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let after = q
+        .get("after")
+        .ok_or(ApiError::BadRequest)?
+        .parse::<i64>()
+        .map_err(|_| ApiError::BadRequest)?;
+    if after < 0 {
+        return Err(ApiError::BadRequest);
+    }
+    // timeout 严格解析：同 watch——乱值一律 400；有限性必查，NaN/inf 进
+    // Duration::from_secs_f64 会 panic。缺省 25s，clamp 0.05..=60。
+    let timeout = match q.get("timeout") {
+        None => 25.0,
+        Some(s) => s.parse::<f64>().map_err(|_| ApiError::BadRequest)?,
+    };
+    if !timeout.is_finite() {
+        return Err(ApiError::BadRequest);
+    }
+    let timeout = timeout.clamp(0.05, 60.0);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs_f64(timeout);
+    loop {
+        let got = {
+            let db = state.db.lock().await;
+            crate::store::messages::stream(&db, &ctx.gid, ctx.member_id, after)?
+        }; // db 在此 drop——下面要 sleep
+        if !got.is_empty() {
+            return Ok(Json(json!({ "messages": got })));
+        }
+        if std::time::Instant::now() >= deadline {
+            return Ok(Json(json!({ "messages": [] })));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     }
 }
 

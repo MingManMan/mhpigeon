@@ -1,4 +1,4 @@
-//! axum 路由装配：healthz + /v1 下 12 路径 / 14 method+path 端点（含 lease/lease.release/watch/audit/locks/lock.release/settings）。状态 = Arc<AppState>。
+//! axum 路由装配：healthz + /v1 下 13 路径 / 16 method+path 端点（含 lease/lease.release/watch/stream/audit/locks/lock.release/settings）。状态 = Arc<AppState>。
 pub mod auth;
 pub mod routes;
 
@@ -22,6 +22,8 @@ pub fn router(state: Arc<AppState>) -> axum::Router {
         .route("/v1/groups/{gid}/lease", post(routes::lease_acquire))
         .route("/v1/groups/{gid}/lease/release", post(routes::lease_release))
         .route("/v1/groups/{gid}/watch", get(routes::watch))
+        // P2-1（D-P2-a）：免租约只读流，stream 不碰位点
+        .route("/v1/groups/{gid}/stream", get(routes::stream_messages))
         // P1-6（INV06）：资源登记/清单/释放。对外路由名 locks（锁位/授权槽语义），
         // 表名 resources——对应关系记 DECISIONS。
         .route("/v1/groups/{gid}/locks", get(routes::lock_list).post(routes::lock_register))

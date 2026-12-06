@@ -5,4 +5,5 @@ mod p1_block;
 mod p1_locks;
 mod p1_settings;
 mod p1_watch;
+mod p2_stream;
 mod two_member_chat;
