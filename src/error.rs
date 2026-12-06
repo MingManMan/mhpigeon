@@ -1,0 +1,89 @@
+use axum::response::IntoResponse;
+
+#[derive(Debug)]
+pub enum ApiError {
+    GroupNotFound,
+    MemberNotFound,
+    MemberSecretInvalid,
+    InviteInvalid,
+    NameTaken,
+    LeaseHeld,
+    SlotTaken,
+    RateLimited,
+    MessageTooLarge,
+    Db(String),
+}
+
+impl ApiError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::GroupNotFound => "group_not_found",
+            Self::MemberNotFound => "member_not_found",
+            Self::MemberSecretInvalid => "member_secret_invalid",
+            Self::InviteInvalid => "invite_invalid",
+            Self::NameTaken => "name_taken",
+            Self::LeaseHeld => "lease_held",
+            Self::SlotTaken => "slot_taken",
+            Self::RateLimited => "rate_limited",
+            Self::MessageTooLarge => "message_too_large",
+            Self::Db(_) => "db_error",
+        }
+    }
+    pub fn status(&self) -> u16 {
+        match self {
+            Self::MemberSecretInvalid | Self::InviteInvalid => 401,
+            Self::GroupNotFound | Self::MemberNotFound => 404,
+            Self::NameTaken | Self::LeaseHeld | Self::SlotTaken => 409,
+            Self::RateLimited => 429,
+            Self::MessageTooLarge => 400,
+            Self::Db(_) => 500,
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> axum::response::Response {
+        let st = self.status();
+        (
+            axum::http::StatusCode::from_u16(st).unwrap(),
+            axum::Json(serde_json::json!({"error": self.code()})),
+        ).into_response()
+    }
+}
+
+impl From<rusqlite::Error> for ApiError {
+    fn from(e: rusqlite::Error) -> Self { Self::Db(e.to_string()) }
+}
+
+pub type ApiResult<T> = Result<T, ApiError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn codes_are_stable_strings() {
+        assert_eq!(ApiError::GroupNotFound.code(), "group_not_found");
+        assert_eq!(ApiError::MemberNotFound.code(), "member_not_found");
+        assert_eq!(ApiError::MemberSecretInvalid.code(), "member_secret_invalid");
+        assert_eq!(ApiError::InviteInvalid.code(), "invite_invalid");
+        assert_eq!(ApiError::NameTaken.code(), "name_taken");
+        assert_eq!(ApiError::LeaseHeld.code(), "lease_held");
+        assert_eq!(ApiError::SlotTaken.code(), "slot_taken");
+        assert_eq!(ApiError::RateLimited.code(), "rate_limited");
+        assert_eq!(ApiError::MessageTooLarge.code(), "message_too_large");
+        assert_eq!(ApiError::Db("x".into()).code(), "db_error");
+    }
+    #[test]
+    fn status_mapping() {
+        assert_eq!(ApiError::MessageTooLarge.status(), 400);
+        assert_eq!(ApiError::MemberSecretInvalid.status(), 401);
+        assert_eq!(ApiError::InviteInvalid.status(), 401);
+        assert_eq!(ApiError::GroupNotFound.status(), 404);
+        assert_eq!(ApiError::MemberNotFound.status(), 404);
+        assert_eq!(ApiError::NameTaken.status(), 409);
+        assert_eq!(ApiError::LeaseHeld.status(), 409);
+        assert_eq!(ApiError::SlotTaken.status(), 409);
+        assert_eq!(ApiError::RateLimited.status(), 429);
+        assert_eq!(ApiError::Db("x".into()).status(), 500);
+    }
+}
