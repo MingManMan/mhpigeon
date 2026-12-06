@@ -1,6 +1,16 @@
 # 变更日志
 格式遵循 Keep a Changelog；版本遵循 SemVer（`/v1` API 前缀自 P3 起绑定 major）。
 
+## [0.5.0] - 2026-12-06
+P4 发布工程（多机实证+三平台流水线+仓库自含+运维文档到位）：
+- **Lume 双 VM 六幕多机 e2e（T2 3e18f04）**：`scripts/e2e-lume.sh`——建群收发（emoji/多字节逐字节 hex 校验）/资源锁真并发（CLI×2 一胜一负 409）/租约 TTL 自动接管（kill -9 后同成员续位+过期易主）/断线位点不丢（kill driver 补读）/备份-恢复对账（sha256 一致）；实测 **RESULT PASS**（六幕全绿+二次幂等重跑，result 文件留档）；环境硬事实入账：Lume/VZ NAT 下 VM↔VM 直接 TCP 互不可达→ssh-stdio 透明中继（宿主零监听端口，两端真 TCP 语义不变）
+- **CI 与发版流水线（T3 ac23fc5）**：`ci.yml` 三平台矩阵（Linux/macOS/Windows：--locked clippy -D warnings + cargo test）；`release.yml` tag 触发三平台构建+tar.gz/exe+sha256+**tag↔Cargo.toml 版本门**（错配即拒发）+draft Release；LICENSE=MIT、`LICENSES.md`=13 直接依赖许可证清单（全宽松系，一手取自 registry）、零第三方 actions 与 ruby 镜像决策入账
+- **热备命名修复（T1 0b2f316，BACKLOG 收编）**：`foo.db` 备份→`foo.db.bak-pre1`（with_extension 吞扩展名根治）+撞名 `.1/.2` 递增**绝不覆盖**；迁移非幂等性=设计并立 TROUBLESHOOTING 条目（restore 语义=整文件替换非降版本重迁）
+- **仓库自含（T5 82f0e23，BACKLOG L18 收编）**：`scripts/vmsh-lite.sh` 内置最小 VM 通道（`~/.pigeon-vm/hosts` 一行 ip+known_hosts，零 lume 依赖）；vrun.sh 改走 lite（`VM_SSH=` 可指回外部工具向后兼容）；TESTING.md 新增「陌生机器配 VM 测试通道」节
+- **文档两件套（T4 7ef7795）**：`TROUBLESHOOTING.md` 22 条实录「症状→原因→处置」+doctor 先行原则+17 码速查；`from-aiteam.md` 六节迁移对照（命令映射/租约↔--force 锁哲学/level 0-1-2↔normal-important-block/入群模板/只迁心智 9 步/两系统并跑注记）
+- 治理：控制者**勘误 #4** 入账（幻觉与真实交织事件——STATE-2026-12-06.md 逐项三重实测定锚为唯一权威态；新纪律=勘误本身须逐项实测、外部状态汇报当轮附命令原始输出）
+- BACKLOG P4 三项全部闭环划账（with_extension/-wal P3-3 已修存照/GUI IDS 已补录）；测试基线 **187 全绿**；版本号对齐发布线 0.5.0
+
 ## [0.4.2] - 2026-12-06
 per-成员已读重构（外部黑盒验收驱动，根治"已读三连 bug"）：
 - **msg_reads 表（F1 f43e87c，D-READ-a/b）**：005 迁移（schema v5）建 `msg_reads(member_id,message_id)` 回执单一事实源；消息行 `acked_at` 列**冻结恒 null**（D-READ-d：勿删勿复用勿断言）；join 事务内回填历史默认已读=新人未读从入群起算（D-READ-b，`unchecked_transaction` 保原子）
