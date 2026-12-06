@@ -1,4 +1,4 @@
-//! axum 路由装配：GUI 静态 2 路径 + healthz + /v1 下 18 路径 / 24 method+path 端点（含 lease/lease.release/watch/stream/audit/locks/lock.release/settings/notify/notify.get/notify.outbox/progress/progress.list/windows/window.delete）。状态 = Arc<AppState>。
+//! axum 路由装配：GUI 静态 2 路径 + healthz + /v1 下 19 路径 / 24 method+path 端点（含 lease/lease.release/watch/stream/audit/locks/lock.release/settings/notify/notify.get/notify.outbox/progress/progress.list/windows/window.delete 等）。状态 = Arc<AppState>。
 pub mod auth;
 pub mod json;
 pub mod routes;

@@ -4,12 +4,12 @@
 
 | 档 | 位置 | 数量 | 特征 |
 |---|---|---|---|
-| 单元 | `src/**` `#[cfg(test)]` | 73 | 纯函数/store 层，MockClock 注入，无网络 |
-| 集成 | `tests/smoke_http.rs` `tests/cli_*.rs` | 6 | 真 HTTP 随机端口；CLI 子命令 e2e（doctor/post） |
-| 剧本 | `tests/scenarios/*.rs` | 57 | 一文件一故事，端到端验收（下表），共享 `tests/common` TestApp+MockHook |
+| 单元 | `src/**` `#[cfg(test)]` | 76 | 纯函数/store 层，MockClock 注入，无网络 |
+| 集成 | `tests/smoke_http.rs` + `tests/cli_doctor/cli_post/cli_backup/cli_cleanup/cli_client.rs` | 19 | 真 HTTP 随机端口+子进程 e2e：冒烟 1、doctor 1、post 两件套 4、backup/restore 4、cleanup 5、CLI 客户面全脚本 4 |
+| 剧本 | `tests/scenarios/*.rs` | 73 | 一文件一故事，端到端验收（下表），共享 `tests/common` TestApp+MockHook |
 | VM 门禁 | `vrun.sh` | — | 本机禁跑测试，rsync→macOS VM 内 `cargo test`（宿主安全纪律） |
 
-合计 **136 全绿**（0.3.0-p2 基线）。一致性哨兵：`error.rs::all_error_variants_match_docs_table`（错误码表=代码）、`store/mod.rs::settings_seed_matches_rust_defaults`（seed=const）、`p2_static.rs`（GUI DOM id 契约，只增不删）。
+合计 **168 全绿**（0.4.0-p3 基线）。一致性哨兵：`error.rs::all_error_variants_match_docs_table`（错误码表=代码）、`store/mod.rs::settings_seed_matches_rust_defaults`（seed=const）、`p2_static.rs`（GUI DOM id 契约，只增不删）。
 
 ## 跑法（三行）
 
@@ -56,6 +56,11 @@ cd mhpigeon && ./vrun.sh                          # 首次全量编译+跑绿
 | p2_secrets.rs | admin_token 面 | INV12 不回显不入审计明文、503/401 序 |
 | p2_invite_reset.rs | 邀请轮换 | admin Bearer、旧码 401、audit by=admin |
 | **p2_full_chain.rs** | **全链大剧本** | P0+P1+P2 一条链 + audit action 子序列收尾 |
+| p3_windows.rs | 时间窗声明面（4 测试） | PUT/GET/DELETE 回环+同名覆盖、非法 spec_json 400 零写痕、删窗先 404 群后 403 本人+幂等 200、审计成对且 detail 不含 spec 正文 |
+| p3_cross_group.rs | **跨群投递六场景** | INV13 全集：cg01 B 可见 / cg02 源群零行零位点 / cg03 无同名 404 零留痕 / cg04 双审计成对逐字 / cg05 fan-out 只在目标群 / cg06 限额按 B 桶计 |
+| p3_invite_share.rs | invite 展示闸（6 测试） | 第六键值域 400、缺省开+六键快照回显、切换审计成对、成员面零回显点实态、键 0 下 join 不受闸、admin reset 不掩蔽 |
+
+集成档 CLI e2e 文件：`cli_doctor.rs`（--json 退出码）、`cli_post.rs`（成功镜像/传输失败零残留/401 零镜像/record-failure SEND-FAILED 行）、`cli_backup.rs`（快照-写入-回灌三段演练/覆盖护栏/缺源人话/垃圾源 doctor fail）、`cli_cleanup.rs`（dry-run→yes 混群+孤儿、**INV14** 未回执 block 幸存+cursors 逐字节等、retention 0/缺键 no-op、--days 越界、审计每群一行）、`cli_client.rs`（join→send→poll→status→locks→watch 全脚本人读面、跨群 forwarded_to、--json 透传+--no-ack 不推位点、错 secret exit 1 人话+补录行）。
 
 ## GUI 人工自测清单（1 分钟动线；桌面 + 手机各一遍）
 
@@ -80,7 +85,7 @@ cd mhpigeon && ./vrun.sh                          # 首次全量编译+跑绿
 
 ## 回归 checklist（发布/合分支前）
 
-1. `./vrun.sh --full` 全绿且计数=136（lib 73 / scenarios 57 / e2e 6）。
+1. `./vrun.sh --full` 全绿且计数=168（单元 76 / scenarios 73 / 集成 e2e 19）。
 2. `cargo clippy --all-targets -- -D warnings` 零警（本机跑）。
 3. `cargo run -- doctor --db <生产库副本> --json` 只读体检通过（INV04）。
 4. 上表 GUI 人工清单桌面+手机各一遍。

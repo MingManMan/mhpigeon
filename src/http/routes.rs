@@ -1,4 +1,4 @@
-//! 21 个 handler：全部 Json 进出；DB 一律经 `state.db.lock().await`（单写者 by design）。
+//! 25 个 handler：全部 Json 进出；DB 一律经 `state.db.lock().await`（单写者 by design）。
 //! 例外：watch/stream 长轮询按轮次取锁（每轮 lock→读→drop→sleep），绝不持锁跨 sleep。
 //! store 错误经 ApiError 的 IntoResponse 自动输出 {"error": code}。
 use std::collections::HashMap;

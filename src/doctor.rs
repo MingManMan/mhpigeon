@@ -59,7 +59,7 @@ pub fn run_checks(conn: &Connection, clock: &dyn crate::clock::Clock) -> DoctorR
     };
     checks.push(Check { name: "schema_current", ok, detail });
 
-    // 3) 8 张真实表全在 sqlite_master（EXPECTED_TABLES）；detail 列出缺失名。
+    // 3) 9 张真实表全在 sqlite_master（EXPECTED_TABLES）；detail 列出缺失名。
     let mut missing: Vec<&str> = Vec::new();
     let mut query_err: Option<String> = None;
     for t in EXPECTED_TABLES {
