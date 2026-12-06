@@ -33,6 +33,9 @@ pub mod action {
     pub const NOTIFY_CLEAR: &str = "notify_clear";
     /// P2-6：admin 换发邀请码（member_id=null，detail={"by":"admin"}）。
     pub const INVITE_RESET: &str = "invite_reset";
+    /// P3-1：时间窗声明设/删（detail={"name"}——spec_json 正文禁入审计，DECISIONS）。
+    pub const WINDOW_SET: &str = "window_set";
+    pub const WINDOW_DELETE: &str = "window_delete";
     /// 全集清单——新增埋点动作必须同时进这里，评审对照此表核对。
     pub const ALL: &[&str] = &[
         GROUP_CREATE,
@@ -48,6 +51,8 @@ pub mod action {
         NOTIFY_SET,
         NOTIFY_CLEAR,
         INVITE_RESET,
+        WINDOW_SET,
+        WINDOW_DELETE,
     ];
 }
 

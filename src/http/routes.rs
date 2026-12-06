@@ -1,4 +1,4 @@
-//! 18 个 handler：全部 Json 进出；DB 一律经 `state.db.lock().await`（单写者 by design）。
+//! 21 个 handler：全部 Json 进出；DB 一律经 `state.db.lock().await`（单写者 by design）。
 //! 例外：watch/stream 长轮询按轮次取锁（每轮 lock→读→drop→sleep），绝不持锁跨 sleep。
 //! store 错误经 ApiError 的 IntoResponse 自动输出 {"error": code}。
 use std::collections::HashMap;
@@ -828,4 +828,83 @@ pub async fn progress_list(
     let db = state.db.lock().await;
     let rows = crate::store::progress::latest_per_member(&db, &ctx.gid)?;
     Ok(Json(json!({ "entries": rows })))
+}
+
+/// P3-1 时间窗声明请求体：spec_json=合法 JSON 字符串（store 面 parse 校验）；
+/// name 缺省=本人名（他人代报暂不支持，见 DECISIONS——声明面最小语义）。
+#[derive(Deserialize)]
+pub struct WindowPutReq {
+    pub spec_json: String,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// PUT /v1/groups/{gid}/windows：本人值守窗声明（同名 UPSERT=更新）。
+/// 400（spec_json 非法/name 空白）经 store `?` 早返回零写痕零审计。
+pub async fn window_put(
+    State(state): State<Arc<AppState>>,
+    ctx: MemberCtx,
+    Json(req): Json<WindowPutReq>,
+) -> ApiResult<Json<Value>> {
+    let db = state.db.lock().await;
+    let name = match req.name {
+        Some(n) => n,
+        None => crate::store::members::get_member(&db, &ctx.gid, ctx.member_id)?.name,
+    };
+    crate::store::windows::set(
+        &db,
+        &ctx.gid,
+        ctx.member_id,
+        &name,
+        &req.spec_json,
+        &*state.clock,
+    )?;
+    // 审计 detail 只记 name——spec_json 正文禁入审计面（哨兵串测试钉死）。
+    crate::store::audit::record(
+        &db,
+        &*state.clock,
+        &ctx.gid,
+        Some(ctx.member_id),
+        crate::store::audit::action::WINDOW_SET,
+        json!({"name": name}),
+    )?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// GET /v1/groups/{gid}/windows：全群窗清单（LEFT JOIN kind，name 升序）→ {"windows":[...]}。
+pub async fn window_list(
+    State(state): State<Arc<AppState>>,
+    ctx: MemberCtx,
+) -> ApiResult<Json<Value>> {
+    let db = state.db.lock().await;
+    let rows = crate::store::windows::list(&db, &ctx.gid)?;
+    Ok(Json(json!({ "windows": rows })))
+}
+
+/// 删除端点路径参数：只声明 name 字段（serde 忽略 gid——同 LockPath 律；
+/// `Path<String>` 在双参数路由上报 500 Wrong number of path arguments，禁单值形）。
+#[derive(Deserialize)]
+pub struct WindowPath {
+    name: String,
+}
+
+/// DELETE /v1/groups/{gid}/windows/{name}：仅本人窗可删（403 面=删他人窗）；
+/// 删无行=200 幂等（lease release 同律）。403/404 被拒不留痕（承 lock_release 律）。
+pub async fn window_delete(
+    State(state): State<Arc<AppState>>,
+    ctx: MemberCtx,
+    Path(p): Path<WindowPath>,
+) -> ApiResult<Json<Value>> {
+    let db = state.db.lock().await;
+    let name = p.name;
+    crate::store::windows::delete(&db, &ctx.gid, ctx.member_id, &name)?;
+    crate::store::audit::record(
+        &db,
+        &*state.clock,
+        &ctx.gid,
+        Some(ctx.member_id),
+        crate::store::audit::action::WINDOW_DELETE,
+        json!({"name": name}),
+    )?;
+    Ok(Json(json!({ "ok": true })))
 }

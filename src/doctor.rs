@@ -5,9 +5,10 @@
 use rusqlite::Connection;
 use serde::Serialize;
 
-/// 迁移 001+002 应建的真实表（sqlite_sequence 为 AUTOINCREMENT 系统表，不计）。
-const EXPECTED_TABLES: [&str; 8] = [
+/// 迁移 001..004 应建的真实表（sqlite_sequence 为 AUTOINCREMENT 系统表，不计）。
+const EXPECTED_TABLES: [&str; 9] = [
     "groups", "members", "messages", "cursors", "settings", "leases", "audit", "resources",
+    "windows",
 ];
 /// 迁移 001 随表种入的已知设置键。
 const EXPECTED_SETTINGS: [&str; 3] =

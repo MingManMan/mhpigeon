@@ -6,14 +6,16 @@ use std::path::Path;
 use rusqlite::{Connection, Result};
 
 /// 当前 schema 版本（内嵌迁移列表的终点）。
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 const MIG_1: &str = include_str!("migrations/001_init.sql");
 const MIG_2: &str = include_str!("migrations/002_p1.sql");
 const MIG_3: &str = include_str!("migrations/003_p2.sql");
+const MIG_4: &str = include_str!("migrations/004_p3.sql");
 
 /// 内嵌迁移列表：(目标版本号, SQL)，必须按版本升序。
-const MIGRATIONS: &[(&str, &str)] = &[("1", MIG_1), ("2", MIG_2), ("3", MIG_3)];
+const MIGRATIONS: &[(&str, &str)] =
+    &[("1", MIG_1), ("2", MIG_2), ("3", MIG_3), ("4", MIG_4)];
 
 /// 读库 schema 版本（PRAGMA user_version）。
 pub fn user_version(conn: &Connection) -> Result<i64> {
@@ -177,5 +179,30 @@ mod tests {
             assert_eq!(n, 1, "002 表 {t} 应存在");
         }
         assert!(p.with_extension("bak-pre1").exists(), "v1→v2 升级前应热备");
+    }
+    #[test]
+    fn open_migrates_v3_db_to_v4_with_windows_table() {
+        // P3-1（004）：001→004 逐级迁移后 windows 表实存；热备面回归=ver<SV 判定
+        // 不变，v3 库升 v4 仍触发 .bak-pre1。
+        let (_d, p) = tmp();
+        {   // 手工建 v3 库（001..003 已灌、user_version=3）
+            let c = Connection::open(&p).unwrap();
+            migrate_for_test(&c, &[("1", MIG_1), ("2", MIG_2), ("3", MIG_3)]).unwrap();
+        }
+        let conn = open(&p).unwrap();
+        assert_eq!(user_version(&conn).unwrap(), SCHEMA_VERSION);
+        let n: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='windows'",
+            [],
+            |r| r.get(0),
+        ).unwrap();
+        assert_eq!(n, 1, "004 迁移后 windows 表应实存");
+        let pk: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('windows') WHERE pk > 0",
+            [],
+            |r| r.get(0),
+        ).unwrap();
+        assert_eq!(pk, 2, "windows 主键应为 (group_id,name) 复合两列");
+        assert!(p.with_extension("bak-pre1").exists(), "v3→v4 升级前应热备（热备面回归）");
     }
 }
