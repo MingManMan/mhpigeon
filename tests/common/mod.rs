@@ -160,6 +160,29 @@ impl TestApp {
             }
         }
     }
+    /// P2-5：原文体请求——非法 JSON/截断体测试用（send_json 只发得出合法 JSON）。
+    pub fn req_raw(&self, m: &str, path: &str, body: &str,
+                   auth: Option<(i64, String)>) -> (u16, Value) {
+        let u = format!("{}{}", self.url, path);
+        let mut r = match m {
+            "POST" => self.agent.post(&u),
+            "PATCH" => self.agent.patch(&u),
+            _ => self.agent.get(&u),
+        };
+        if let Some((id, sec)) = &auth {
+            r = r.set("X-Pigeon-Member", &id.to_string()).set("X-Pigeon-Secret", sec);
+        }
+        match r.set("Content-Type", "application/json").send_string(body) {
+            Ok(o) => { let s = o.status(); (s, o.into_json().unwrap_or(Value::Null)) }
+            Err(e) => {
+                let (s, resp) = match e {
+                    ureq::Error::Status(code, r) => (code, Some(r)),
+                    ureq::Error::Transport(_) => (599u16, None),
+                };
+                (s, resp.and_then(|r| r.into_json().ok()).unwrap_or(Value::Null))
+            }
+        }
+    }
     /// 返回 (status, JSON体或Null)。auth=Some((member_id, secret)) 时带鉴权头。
     pub fn req(&self, m: &str, path: &str, body: Option<Value>,
                auth: Option<(i64, String)>) -> (u16, Value) {

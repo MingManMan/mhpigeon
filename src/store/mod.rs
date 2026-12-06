@@ -14,6 +14,10 @@ pub mod resources;
 pub const DEFAULT_RATE_LIMIT_PER_MIN: i64 = 60;
 pub const DEFAULT_MESSAGE_MAX_BYTES: i64 = 65536;
 
+/// online 窗缺键回退默认（P2-5：settings.online_window_s 动态化，无 seed 行——
+/// 缺键回退即出厂语义，与 webhook_allow_private 的 "1" 回退同裁定）。
+pub const DEFAULT_ONLINE_WINDOW_S: i64 = 90;
+
 /// 读 settings 表整数值；缺键/不可解析 → 回退传入默认（终审 Minor⑪ 钉死为行为：
 /// 限额键缺键回 0=服务自杀式拒收，不允许 0 吞异常）。
 pub(crate) fn setting_i64(conn: &rusqlite::Connection, key: &str, default: i64) -> i64 {

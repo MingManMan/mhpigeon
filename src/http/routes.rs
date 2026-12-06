@@ -5,13 +5,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
-use axum::Json;
 use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::error::{ApiError, ApiResult};
 use crate::http::auth::MemberCtx;
+// P2-5：同名 Json 包装收编 422 旁路（crate::http::json），import 即全端点生效。
+use crate::http::json::Json;
 use crate::state::AppState;
 
 #[derive(Deserialize)]
@@ -312,6 +313,13 @@ pub async fn status(
     // 心跳已在 require_member 完成（鉴权即活动）。
     let db = state.db.lock().await;
     let now_ms = state.clock.now_ms() as i64;
+    // P2-5：online 窗动态化（settings.online_window_s 秒，缺键回退 90）；
+    // 判定在既有取锁段内完成，不新增取锁。`<=` 含端点承硬编码期语义不变。
+    let window_ms = crate::store::setting_i64(
+        &db,
+        "online_window_s",
+        crate::store::DEFAULT_ONLINE_WINDOW_S,
+    ) * 1000;
     // INV07：请求者自己的 block 挂账（我发出未闭环），与每成员欠账共用本次锁。
     let awaiting = crate::store::messages::blocks_awaited_as_sender(&db, &ctx.gid, ctx.member_id)?
         .into_iter()
@@ -328,7 +336,7 @@ pub async fn status(
             "id": m.id,
             "name": m.name,
             "kind": m.kind,
-            "online": m.last_seen_at.is_some_and(|t| now_ms - t <= 90_000),
+            "online": m.last_seen_at.is_some_and(|t| now_ms - t <= window_ms),
             "unread": unread,
             "last_seen": m.last_seen_at,
             "watching": lease.is_some(),
@@ -469,9 +477,9 @@ pub async fn lock_release(
     Ok(Json(json!({})))
 }
 
-/// P1-7 限额修改请求体：至少含一键（`{}`→400）。P2-2 允许键扩为三个：
-/// webhook_allow_private 值仅 "0"/"1"（SSRF 私网闸开关，读取端回退 "1"=放行，
-/// 不加 001 seed 行——见 DECISIONS）。未知键**暂不** 400（serde 忽略，P2-5 收编）。
+/// P1-7 限额修改请求体：至少含一键（`{}`→400）。P2-2 扩 webhook_allow_private
+/// （值仅 "0"/"1"，SSRF 私网闸开关，读取端回退 "1"=放行，不加 001 seed 行——见 DECISIONS）；
+/// P2-5 收编双债：未知键经 flatten 收集、非空即 400（原静默忽略）+ online_window_s 第四限额键。
 #[derive(Deserialize)]
 pub struct PatchSettingsReq {
     #[serde(default)]
@@ -480,25 +488,35 @@ pub struct PatchSettingsReq {
     pub message_max_bytes: Option<i64>,
     #[serde(default)]
     pub webhook_allow_private: Option<String>,
+    #[serde(default)]
+    pub online_window_s: Option<i64>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
 }
 
 /// PATCH /v1/groups/{gid}/settings（P1-7）：运行时改限额。**全局限额语义**——
 /// settings 表无 gid 列，所有群共用（路由挂组域仅为 MemberCtx 鉴权 + 审计定位，
 /// per-group 拆分留 P2，见 DECISIONS）；P1 任何成员可改，audit 留痕即控。
 /// 校验先于写入（INV09）：空 body 或任一越界→400 且一个键都不写（无半改动态）；
-/// 范围钉死 rate 1..=10000、bytes 1024..=1048576（闭区间）。成功每键一行
+/// 范围钉死 rate 1..=10000、bytes 1024..=1048576、online_window_s 5..=3600（闭区间）。
+/// 成功每键一行
 /// setting_change 审计（old=写入前生效值，缺键时=回退默认），写入序固定
-/// rate 先 bytes 后（审计行序确定，场景测试钉死）。被拒 400 不留痕（承 P1-5 律）。
-/// 响应=两键完整生效快照（含未改键）。
+/// rate→bytes→wap→online_window_s（审计行序确定，场景测试钉死）。被拒 400 不留痕（承 P1-5 律）。
+/// 响应=四键完整生效快照（含未改键）。
 pub async fn patch_settings(
     State(state): State<Arc<AppState>>,
     ctx: MemberCtx,
     Json(req): Json<PatchSettingsReq>,
 ) -> ApiResult<Json<Value>> {
     // 校验为纯函数判定，先于取锁——拒绝不占写锁。
+    // P2-5 严格白名单：未知键（flatten 落 extra）非空即 400，整体零写痕（INV09 同律）。
+    if !req.extra.is_empty() {
+        return Err(ApiError::BadRequest);
+    }
     if req.rate_limit_per_min.is_none()
         && req.message_max_bytes.is_none()
         && req.webhook_allow_private.is_none()
+        && req.online_window_s.is_none()
     {
         return Err(ApiError::BadRequest); // 至少含一键
     }
@@ -510,6 +528,10 @@ pub async fn patch_settings(
     }
     // P2-2 第三键：值域钉死 "0"/"1"，其余 400 且零写痕（校验先于写入=INV09 同律）
     if req.webhook_allow_private.as_deref().is_some_and(|v| v != "0" && v != "1") {
+        return Err(ApiError::BadRequest);
+    }
+    // P2-5 第四键：online 窗口秒数，闭区间 5..=3600（下限防 1s 抖动闪断，上限 1h）
+    if req.online_window_s.is_some_and(|v| !(5..=3600).contains(&v)) {
         return Err(ApiError::BadRequest);
     }
     let db = state.db.lock().await;
@@ -559,6 +581,23 @@ pub async fn patch_settings(
             json!({"key": "webhook_allow_private", "old": old, "new": new}),
         )?;
     }
+    if let Some(new) = req.online_window_s {
+        // P2-5 第四键：写入/审计与前键同形；缺键 old=回退默认 90（无 seed 行，同 wap 裁定）
+        let old = crate::store::setting_i64(
+            &db,
+            "online_window_s",
+            crate::store::DEFAULT_ONLINE_WINDOW_S,
+        );
+        crate::store::set_setting_i64(&db, "online_window_s", new)?;
+        crate::store::audit::record(
+            &db,
+            &*state.clock,
+            &ctx.gid,
+            Some(ctx.member_id),
+            crate::store::audit::action::SETTING_CHANGE,
+            json!({"key": "online_window_s", "old": old, "new": new}),
+        )?;
+    }
     // 完整生效快照：读回（缺键时=回退默认，与 send 实际执行值同路）。
     Ok(Json(json!({
         "rate_limit_per_min": crate::store::setting_i64(
@@ -573,6 +612,11 @@ pub async fn patch_settings(
         ),
         "webhook_allow_private": crate::store::setting_str(&db, "webhook_allow_private")
             .unwrap_or_else(|| "1".to_string()),
+        "online_window_s": crate::store::setting_i64(
+            &db,
+            "online_window_s",
+            crate::store::DEFAULT_ONLINE_WINDOW_S
+        ),
     })))
 }
 

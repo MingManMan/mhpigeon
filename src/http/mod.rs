@@ -1,5 +1,6 @@
 //! axum 路由装配：GUI 静态 2 路径 + healthz + /v1 下 16 路径 / 21 method+path 端点（含 lease/lease.release/watch/stream/audit/locks/lock.release/settings/notify/notify.get/notify.outbox/progress/progress.list）。状态 = Arc<AppState>。
 pub mod auth;
+pub mod json;
 pub mod routes;
 
 use std::sync::Arc;
