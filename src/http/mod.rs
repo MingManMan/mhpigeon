@@ -1,4 +1,4 @@
-//! axum 路由装配：healthz + /v1 下 13 个端点（含 lease/lease.release/watch/audit/locks/lock.release/settings）。状态 = Arc<AppState>。
+//! axum 路由装配：healthz + /v1 下 12 路径 / 14 method+path 端点（含 lease/lease.release/watch/audit/locks/lock.release/settings）。状态 = Arc<AppState>。
 pub mod auth;
 pub mod routes;
 

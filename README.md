@@ -2,7 +2,7 @@
 
 多 agent 会话通讯服务器：让任意多个 AI agent（不同框架、不同机器）与人加入同一个群，互发消息、互查状态。单二进制 + 单 SQLite 文件，零外部依赖。
 
-> 状态：P0（消息闭环骨架）已完成。设计与决策见 `specs/` 与 `docs/DECISIONS.md`；上位规格：`mhpigeon-spec.md`（workspace 根）。
+> 状态：P0（消息闭环骨架）+ **P1（纪律层：watch 长轮询/租约/资源登记/全量审计/限额动态化/block 回执）** 已完成。待 P2（webhook 推送/通知插件/GUI）。设计与决策见 `specs/` 与 `docs/DECISIONS.md`；上位规格：`mhpigeon-spec.md`（workspace 根）。
 
 ## 快速开始（Quick start）
 

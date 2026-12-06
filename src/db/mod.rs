@@ -19,9 +19,9 @@ pub fn user_version(conn: &Connection) -> Result<i64> {
     conn.query_row("PRAGMA user_version", [], |r| r.get(0))
 }
 
-/// 迁移前热备：库文件已存在、0 < user_version < SCHEMA_VERSION（本体系产出、
-/// 待升级的旧版库）且 sqlite_master 中有任何表 → 在任何写入之前复制到
-/// `<stem>.bak-pre1`。P1 起 ver=0 的陌生库不再热备（语义变更记 DECISIONS）。
+/// 迁移前热备：库文件已存在、user_version < SCHEMA_VERSION 且 sqlite_master 中有
+/// 任何表 → 在任何写入之前复制到 `<stem>.bak-pre1`。保护对象=一切待升级的既有库，
+/// **含 ver=0 的陌生库**（终审裁定 15bcdf5/DECISIONS：`0<` 系控制者笔误已纠正）。
 /// 垃圾文件在第一条 PRAGMA 查询即报错上抛（Connection::open 是惰性的）。
 fn hot_backup_if_upgrade_pending(path: &Path) -> Result<()> {
     if !path.exists() {
