@@ -11,15 +11,12 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             artifact: mhpigeon-linux-x86_64.tar.gz
-            pack: tar -C target/${{ matrix.target }}/release -czf ${{ github.workspace }}/mhpigeon-linux-x86_64.tar.gz mhpigeon
           - os: macos-latest
             target: aarch64-apple-darwin
             artifact: mhpigeon-macos-aarch64.tar.gz
-            pack: tar -C target/${{ matrix.target }}/release -czf ${{ github.workspace }}/mhpigeon-macos-aarch64.tar.gz mhpigeon
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             artifact: mhpigeon-windows-x86_64.exe
-            pack: cp target/${{ matrix.target }}/release/mhpigeon.exe ${{ github.workspace }}/mhpigeon-windows-x86_64.exe
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -34,8 +31,12 @@ jobs:
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Pack
-        run: ${{ matrix.pack }}
         shell: bash
+        run: |
+          case "${{ matrix.os }}" in
+            windows-*) cp "target/${{ matrix.target }}/release/mhpigeon.exe" "$GITHUB_WORKSPACE/${{ matrix.artifact }}" ;;
+            *) tar -C "target/${{ matrix.target }}/release" -czf "$GITHUB_WORKSPACE/${{ matrix.artifact }}" mhpigeon ;;
+          esac
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
