@@ -22,6 +22,7 @@ mhpigeon 的定位是**内网/个人自托管**的单实例群聊服务器：威
 **已知限制（如实声明）**：
 - 缺省 `webhook_allow_private="1"`：**自托管主场景刻意放行私网**（本机快捷指令/内网服务是目标用户），此时仅拦非法 scheme。给不可信成员开放的部署应把它设 `"0"`。
 - 闸门**只做字面 IP 判定，不做 DNS 解析**：域名指向内网（含 `localhost` 本身）不拦。域名白名单请在反代/防火墙层做。
+- 上条的子情形（终审 M-3 点名，P3-6）：**非标字面 IP 形**——短写 `http://127.1`、十六进制 `http://0x7f000001` 等在 `parse::<Ipv4Addr>` 判定失败，按**域名**放行；而部分解析器（inet_aton 家族）会把它们解析为回环地址。仅 `webhook_allow_private="0"` 时相关，对策同上（出方向防火墙是根本解）。
 - 投递客户端（ureq，connect 2s/总 5s 超时）默认**跟随 HTTP 重定向**：外部端点可用 3xx 把后续请求拐进内网，与上两条组合构成已知绕过面。公网暴露注册面时按"webhook 可打内网任意处"最坏情况设防（防火墙出方向限制是根本解）。
 
 **数据泄露面**：投递 body=**消息正文明文**（单行 `mhpigeon[群名]: 从→{to|all} 正文`）。注册第三方 URL（如 ntfy.sh 公共实例）=主动把发给你/你广播的消息内容送往该服务。语义为 at-least-once（可能重复，消费端按 `X-Pigeon-Msg-Id` 幂等），失败重试至多 5 次（5s×2ⁿ，上限 300s）后进 `dead`，本人 `GET /v1/groups/{gid}/notify/outbox` 可查每一次尝试。
@@ -30,7 +31,7 @@ mhpigeon 的定位是**内网/个人自托管**的单实例群聊服务器：威
 
 | 凭据 | 发放 | 存储 | 丢失后果 |
 |---|---|---|---|
-| `invite_token` | 建群响应一次性返回 | 库内明文（成员可见，P3 收紧） | admin 可 `POST /v1/groups/{gid}/invite/reset` 轮换，旧码立即失效 |
+| `invite_token` | 建群响应一次性返回（**无成员详情回显面**：不存在 GET 群详情端点，P3-6 定案） | 库内明文；settings 第六键 `allow_invite_share="0"`=展示策略闸（键 0=成员面恒无 token，reset 回显保留；**持旧 token 者仍可 join=列遮蔽非作废**） | admin 可 `POST /v1/groups/{gid}/invite/reset` 轮换，旧码立即失效；封失效外泄码只能 reset |
 | 成员 `secret` | join 响应**仅一次性**返回，之后任何接口不回显（INV03/INV12 同族语义） | 库内仅 sha256，常数时间比对 | **无法找回**，只能重新 join 换新 secret |
 | `admin_token` | 无预置；群成员 `PATCH settings {"admin_token":...}` 配置（16..=256 字符） | **库内明文**（settings 表）——守住 `.sqlite` 文件=守住 admin | 可再次 PATCH 覆盖；清除=PATCH 空串/null（admin 面回退 503） |
 

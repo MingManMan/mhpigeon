@@ -1,7 +1,9 @@
 use super::common::TestApp;
 
 /// P2-4a/4b/6.5 契约 id 全清单——与 src/http/static/index.html 的 id 属性逐字对齐，一个不能少（只增不删）。
-const IDS: [&str; 29] = [
+/// P3-6（终审 M-4）补录：secret-* 两枚 + pane-* 视图根六枚（实数=6，members tab 无
+/// 独立 pane 挂 aside 常驻；终审"7 个"系按 7 个 tab 误记）。
+const IDS: [&str; 37] = [
     "app",
     "server-url",
     "invite-input",
@@ -31,6 +33,14 @@ const IDS: [&str; 29] = [
     "empty-note",
     "admin-token-save",
     "admin-token-state",
+    "secret-line",
+    "secret-copy",
+    "pane-messages",
+    "pane-progress",
+    "pane-resources",
+    "pane-invite",
+    "pane-notify",
+    "pane-admin",
 ];
 
 /// 静态 GET：返回 (status, content-type, body, cache-control)。

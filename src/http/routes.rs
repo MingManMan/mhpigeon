@@ -545,6 +545,8 @@ pub async fn lock_release(
 /// （值仅 "0"/"1"，SSRF 私网闸开关，读取端回退 "1"=放行，不加 001 seed 行——见 DECISIONS）；
 /// P2-5 收编双债：未知键经 flatten 收集、非空即 400（原静默忽略）+ online_window_s 第四限额键；
 /// P2-6.5 第五键 admin_token=write-only 秘密键（INV12，语义见 patch_settings doc）。
+/// P3-6 第六键 allow_invite_share="0"/"1"（邀请码展示策略闸，缺键回退 "1"=开，
+/// 缺键形态同 webhook_allow_private；遮蔽语义与"无成员回显面"实态见 DECISIONS）。
 #[derive(Deserialize)]
 pub struct PatchSettingsReq {
     #[serde(default)]
@@ -555,6 +557,8 @@ pub struct PatchSettingsReq {
     pub webhook_allow_private: Option<String>,
     #[serde(default)]
     pub online_window_s: Option<i64>,
+    #[serde(default)]
+    pub allow_invite_share: Option<String>,
     #[serde(default, deserialize_with = "de_admin_token_field")]
     pub admin_token: Option<Option<String>>,
     #[serde(flatten)]
@@ -581,10 +585,13 @@ where
 /// 范围钉死 rate 1..=10000、bytes 1024..=1048576、online_window_s 5..=3600（闭区间）。
 /// 成功每键一行
 /// setting_change 审计（old=写入前生效值，缺键时=回退默认），写入序固定
-/// rate→bytes→wap→online_window_s→admin_token（审计行序确定，场景测试钉死）。被拒 400 不留痕（承 P1-5 律）。
-/// 响应=五键完整生效快照（含未改键）。admin_token 为 write-only 秘密键（P2-6.5/INV12）：
+/// rate→bytes→wap→online_window_s→allow_invite_share→admin_token（审计行序确定，场景测试钉死）。被拒 400 不留痕（承 P1-5 律）。
+/// 响应=六键完整生效快照（含未改键）。admin_token 为 write-only 秘密键（P2-6.5/INV12）：
 /// 空串或显式 null=清除（DELETE 行），非空=设置（字符数 16..=256），快照回显恒 "***"/null，
 /// 该键审计 detail 只记 {"key","changed":true} 无 old/new。
+/// P3-6 第六键 allow_invite_share：邀请码展示策略闸（"0"/"1"，缺键回退 "1"）。实态=成员响应面
+/// 本无 invite_token 回显点（仅建群一次性+admin reset，见 DECISIONS）——键 0 下 join 不受闸
+/// （遮蔽非作废），reset 不受闸（admin 功能前提）；闸=未来任何 invite 展示面的强制遮蔽点。
 pub async fn patch_settings(
     State(state): State<Arc<AppState>>,
     ctx: MemberCtx,
@@ -599,6 +606,7 @@ pub async fn patch_settings(
         && req.message_max_bytes.is_none()
         && req.webhook_allow_private.is_none()
         && req.online_window_s.is_none()
+        && req.allow_invite_share.is_none()
         && req.admin_token.is_none()
     {
         return Err(ApiError::BadRequest); // 至少含一键
@@ -615,6 +623,10 @@ pub async fn patch_settings(
     }
     // P2-5 第四键：online 窗口秒数，闭区间 5..=3600（下限防 1s 抖动闪断，上限 1h）
     if req.online_window_s.is_some_and(|v| !(5..=3600).contains(&v)) {
+        return Err(ApiError::BadRequest);
+    }
+    // P3-6 第六键：值域钉死 "0"/"1"，其余 400 零写痕（INV09 同律）
+    if req.allow_invite_share.as_deref().is_some_and(|v| v != "0" && v != "1") {
         return Err(ApiError::BadRequest);
     }
     // P2-6.5 第五键：清除路（显式 null/空串）无长度校验；非空=字符数 16..=256 闭区间，
@@ -688,6 +700,20 @@ pub async fn patch_settings(
             json!({"key": "online_window_s", "old": old, "new": new}),
         )?;
     }
+    if let Some(new) = req.allow_invite_share.as_deref() {
+        // P3-6 第六键：缺键 old=回退默认 "1"（无 seed 行，同 wap 裁定）；写入序第四限额键后、admin_token 前
+        let old = crate::store::setting_str(&db, "allow_invite_share")
+            .unwrap_or_else(|| "1".to_string());
+        crate::store::notify::put_setting_str(&db, "allow_invite_share", new)?;
+        crate::store::audit::record(
+            &db,
+            &*state.clock,
+            &ctx.gid,
+            Some(ctx.member_id),
+            crate::store::audit::action::SETTING_CHANGE,
+            json!({"key": "allow_invite_share", "old": old, "new": new}),
+        )?;
+    }
     // P2-6.5 第五键 admin_token（写入序固定第五，审计行序确定承四键律）：
     // INV12 站点——audit detail 无 old/new（明文禁入审计）；清除=DELETE 行而非写
     // 空值（空值行会被空 Bearer 在 constant_time_eq 穿透，见 store::delete_setting）。
@@ -725,6 +751,8 @@ pub async fn patch_settings(
             "online_window_s",
             crate::store::DEFAULT_ONLINE_WINDOW_S
         ),
+        "allow_invite_share": crate::store::setting_str(&db, "allow_invite_share")
+            .unwrap_or_else(|| "1".to_string()),
         "admin_token": crate::store::setting_str(&db, "admin_token").map(|_| "***"),
     })))
 }

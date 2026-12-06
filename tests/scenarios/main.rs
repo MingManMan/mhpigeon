@@ -14,5 +14,6 @@ mod p2_static;
 mod p2_stream;
 mod p2_webhook;
 mod p3_cross_group;
+mod p3_invite_share;
 mod p3_windows;
 mod two_member_chat;

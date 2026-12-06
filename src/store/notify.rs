@@ -52,7 +52,7 @@ impl HttpHook for UreqHook {
 
 /// URL 准入（SSRF 第一道）：仅 http/https；allow_private=false 时拒**字面**私网 IP
 /// （不做 DNS 解析——域名类 SSRF 属 SECURITY.md 指引层，P2-7 写）。
-/// Err："bad_scheme"（非 http/https 或缺 scheme/缺 host）、"empty"、"private_address_blocked"。
+/// Err："bad_scheme"（非 http/https 或缺 scheme）、"empty_host"（host 段为空）、"empty"、"private_address_blocked"。
 pub fn validate_url(url: &str, allow_private: bool) -> Result<(), &'static str> {
     if url.is_empty() {
         return Err("empty");
@@ -70,7 +70,8 @@ pub fn validate_url(url: &str, allow_private: bool) -> Result<(), &'static str> 
         None => hostish.split(':').next().unwrap_or(""),
     };
     if host.is_empty() {
-        return Err("bad_scheme");
+        // M-2：独立串与 bad_scheme 分开（对外仍统一 400 bad_request，无契约影响）
+        return Err("empty_host");
     }
     if !allow_private && is_private_literal(host) {
         return Err("private_address_blocked");
@@ -246,7 +247,7 @@ mod tests {
         // 拒绝面：非 http(s)/缺 scheme/缺 host/空串
         assert_eq!(validate_url("ftp://a", true), Err("bad_scheme"));
         assert_eq!(validate_url("a.com", true), Err("bad_scheme"), "缺 scheme");
-        assert_eq!(validate_url("http://", true), Err("bad_scheme"), "缺 host");
+        assert_eq!(validate_url("http://", true), Err("empty_host"), "缺 host");
         assert_eq!(validate_url("", true), Err("empty"));
         // allow=false：字面私网 IP 全拦（钉死清单七段 v4 + v4-mapped 外 v6 两段）
         for bad in [
