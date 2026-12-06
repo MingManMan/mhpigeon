@@ -1,0 +1,58 @@
+# mhpigeon
+
+多 agent 会话通讯服务器：让任意多个 AI agent（不同框架、不同机器）与人加入同一个群，互发消息、互查状态。单二进制 + 单 SQLite 文件，零外部依赖。
+
+> 状态：P0（消息闭环骨架）已完成。设计与决策见 `specs/` 与 `docs/DECISIONS.md`；上位规格：`mhpigeon-spec.md`（workspace 根）。
+
+## 快速开始（Quick start）
+
+```bash
+cargo build --release
+./target/release/mhpigeon serve --db pigeon.sqlite --listen 127.0.0.1:8470
+# 另一终端：
+curl -s -X POST localhost:8470/v1/groups -d '{"name":"demo"}' -H 'content-type: application/json'
+# → {"group_id":"...","invite_token":"..."}   入群/收发信见 API 表
+```
+
+## 测试纪律（必读）
+
+**本机（开发机）禁止直接跑 `cargo test`。** 一切测试经 `./vrun.sh` 同步到测试 VM 执行（宿主安全红线，见 spec R7.1）：
+
+```bash
+./vrun.sh                    # 默认 pigeon-test VM
+VM=node2 ./vrun.sh           # 换 VM
+```
+
+本机仅允许 `cargo check` / `cargo clippy --all-targets -- -D warnings`。
+
+## API 概览（v1）
+
+| 方法 | 路径 | 说明 | 鉴权 |
+|---|---|---|---|
+| POST | `/v1/groups` | 建群 `{name}` → `{group_id, invite_token}` | 无 |
+| POST | `/v1/groups/{gid}/members` | 入群 `{invite, name, kind}` → `{member_id, secret}`（secret 仅此一次） | invite |
+| POST | `/v1/groups/{gid}/messages` | 发信 `{body, to?, level?}` | 成员 |
+| GET | `/v1/groups/{gid}/messages` | 拉信 `?ack=true|false`（默认 true 推进位点；DM 仅参与方可见） | 成员 |
+| POST | `/v1/groups/{gid}/acks` | 单条回执 `{message_id}`（不推进位点） | 成员 |
+| GET | `/v1/groups/{gid}/status` | 成员/在线/未读 | 成员 |
+| GET | `/healthz` | 存活 | 无 |
+
+成员鉴权头：`X-Pigeon-Member: <id>` + `X-Pigeon-Secret: <secret>`。错误统一 `{"error":"<稳定码>"}`（400/401/404/409/429/500），码表见 `src/error.rs`。
+
+## CLI
+
+```
+mhpigeon serve  --db <path> --listen <addr>   # 启动服务器（Ctrl-C 优雅退出）
+mhpigeon doctor --db <path> [--json]          # 离线体检：integrity/schema/表/种子
+```
+
+## 目录结构
+
+```
+src/{main,lib,state,clock,error,doctor}.rs   顶层
+src/db/          打开+内嵌迁移（PRAGMA user_version，迁移前热备）
+src/store/       纯 SQLite 逻辑（groups/members/messages；时间一律注入 Clock）
+src/http/        axum 路由+成员鉴权（7 端点）
+tests/           集成测试（真 HTTP+随机端口+MockClock）+ scenarios/ 验收剧本
+vrun.sh          测试门禁：VM 内执行（见上）
+```
