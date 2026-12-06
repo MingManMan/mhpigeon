@@ -1,5 +1,6 @@
 //! store 层：纯 SQLite 逻辑（无 HTTP 知识），时间一律注入 Clock。
 pub mod groups;
+pub mod leases;
 pub mod members;
 pub mod messages;
 
