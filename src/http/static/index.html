@@ -88,6 +88,7 @@ ul.plain{list-style:none}
 .prow:first-child{border-top:0}
 .prow .who{font-weight:700}
 .prow .pct{color:var(--acc);font-weight:700}
+.prow .ptxt{color:var(--mut);font-size:13px;margin-top:3px;word-break:break-word}
 .prow .when{color:var(--mut);font-size:12px;float:right}
 table.tb{width:100%;border-collapse:collapse;font-size:14px}
 table.tb th{text-align:left;color:var(--mut);font-size:12px;font-weight:700;padding:6px 8px;border-bottom:1px solid var(--line)}
@@ -97,6 +98,7 @@ table.tb button{min-height:32px;font-size:13px;padding:0 10px;background:transpa
 border-radius:10px;padding:10px 16px;font-size:14px;max-width:88vw;box-shadow:0 6px 24px rgba(0,0,0,.25)}
 #toast.err{background:#b4232c}
 .empty{color:var(--mut);font-size:14px;padding:10px 0}
+.perr{color:var(--blk-line);font-size:12px;margin-top:4px}
 @media (max-width:768px){
  .layout{display:flex;flex-direction:column}
  .side{display:none;border-right:0}
@@ -221,6 +223,7 @@ border-radius:10px;padding:10px 16px;font-size:14px;max-width:88vw;box-shadow:0 
       <input id="prog-input" type="text" style="flex:3" data-i18n-ph="prog_ph">
       <input id="prog-pct" type="number" min="0" max="100" step="1" style="flex:0 0 84px;width:84px" data-i18n-ph="prog_pct_ph">
       <button id="prog-btn" type="submit" data-i18n="prog_btn"></button>
+      <div id="prog-pct-err" class="perr" style="flex:1 0 100%" hidden></div>
      </form>
     </div>
 
@@ -294,6 +297,7 @@ var I18N = {
   unread: 'unread', unread_them: 'them:', watching: 'watching', me: 'me', dm_tag: 'DM', ack: 'Ack', acked: '✓',
   send_ph: 'Message…', send_btn: 'Send', to_all: 'All', lv0: 'Normal', lv1: 'Important', lv2: 'Blocking',
   prog_ph: 'Current progress…', prog_pct_ph: '%', prog_btn: 'Report', empty_progress: 'No progress yet.',
+  prog_pct_err: 'Percent must be a whole number from 0 to 100.',
   lk_type: 'Type', lk_value: 'Value', lk_note: 'Note', lk_holder: 'Holder', lk_release: 'Release',
   lk_add: 'Register', empty_locks: 'No active slots.',
   invite_own: 'This group was created here; its token is saved with your credential:',
@@ -337,6 +341,7 @@ var I18N = {
   unread: '未读', unread_them: '对方未读', watching: '值守', me: '本人', dm_tag: '私信', ack: '回执', acked: '✓',
   send_ph: '说点什么…', send_btn: '发送', to_all: '全体', lv0: '普通', lv1: '重要', lv2: '阻塞',
   prog_ph: '当前进展…', prog_pct_ph: '%', prog_btn: '上报', empty_progress: '暂无进度上报。',
+  prog_pct_err: '百分比须为 0–100 的整数。',
   lk_type: '类型', lk_value: '标识', lk_note: '备注', lk_holder: '持有者', lk_release: '释放',
   lk_add: '登记', empty_locks: '暂无活跃资源位。',
   invite_own: '本群由当前页面创建，邀请 token 已随凭证保存：',
@@ -735,8 +740,8 @@ function renderProgress(rows) {
   var when = document.createElement('span'); when.className = 'when'; when.dataset.ts = String(r.created_at); when.textContent = relTime(r.created_at);
   var who = document.createElement('span'); who.className = 'who'; who.textContent = r.member_name;
   var pct = document.createElement('span'); pct.className = 'pct';
-  pct.textContent = r.pct == null ? '' : ' ' + r.pct + '%';
-  var txt = document.createElement('span'); txt.textContent = ' — ' + r.text;
+  pct.textContent = r.pct == null ? '' : ' — ' + r.pct + '%';
+  var txt = document.createElement('div'); txt.className = 'ptxt'; txt.textContent = r.text;
   li.appendChild(when); li.appendChild(who); li.appendChild(pct); li.appendChild(txt);
   ul.appendChild(li);
  });
@@ -745,7 +750,14 @@ $('prog-form').addEventListener('submit', async function (ev) {
  ev.preventDefault();
  var text = $('prog-input').value.trim(); if (!text || !cur) return;
  var body = { text: text };
- var p = $('prog-pct').value; if (p !== '') body.pct = Number(p);
+ var p = $('prog-pct').value;
+ var perr = $('prog-pct-err'); perr.hidden = true;
+ if (p !== '') {
+  var n = parseInt(p, 10);
+  // 前端先挡 0..100/NaN（后端同校验 400，双防线）；pct 框空=不上报该字段
+  if (isNaN(n) || n < 0 || n > 100) { perr.textContent = t('prog_pct_err'); perr.hidden = false; return; }
+  body.pct = n;
+ }
  try {
   await api('/v1/groups/' + encodeURIComponent(cur.gid) + '/progress', { method: 'POST', body: body });
   $('prog-input').value = ''; $('prog-pct').value = '';
