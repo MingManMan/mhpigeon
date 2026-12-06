@@ -1,15 +1,29 @@
-//! axum 路由装配：healthz + /v1 下 16 路径 / 21 method+path 端点（含 lease/lease.release/watch/stream/audit/locks/lock.release/settings/notify/notify.get/notify.outbox/progress/progress.list）。状态 = Arc<AppState>。
+//! axum 路由装配：GUI 静态 2 路径 + healthz + /v1 下 16 路径 / 21 method+path 端点（含 lease/lease.release/watch/stream/audit/locks/lock.release/settings/notify/notify.get/notify.outbox/progress/progress.list）。状态 = Arc<AppState>。
 pub mod auth;
 pub mod routes;
 
 use std::sync::Arc;
 
+use axum::response::{Html, IntoResponse};
 use axum::routing::{get, patch, post};
 
 use crate::state::AppState;
 
+const INDEX_HTML: &str = include_str!("static/index.html");
+
+// P2-4a（D-P2-f）：GUI 单文件 SPA 内嵌。no-store=凭证页绝不允许任何缓存层
+// （中间代理/浏览器回出旧 secret 展示态）；两路径同 handler，测试钉逐字相等。
+async fn index_html() -> impl IntoResponse {
+    (
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Html(INDEX_HTML),
+    )
+}
+
 pub fn router(state: Arc<AppState>) -> axum::Router {
     axum::Router::new()
+        .route("/", get(index_html))
+        .route("/index.html", get(index_html))
         .route("/healthz", get(routes::healthz))
         .route("/v1/groups", post(routes::create_group))
         .route("/v1/groups/{gid}/members", post(routes::join))
