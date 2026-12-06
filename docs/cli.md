@@ -148,7 +148,23 @@ mhpigeon post record-failure --group <gid> --member <id> [--to <id|all>] [--leve
 
 公共身份四参（简写 `OPTS`）：`--url <base> --group <gid> --member <id> --secret <s>`——鉴权头 `X-Pigeon-Member`/`X-Pigeon-Secret`，缺任一 exit 2。全部命令支持 `--json`=透传原始 API JSON（脚本消费面）。非 2xx 统一 stderr：`error: {码} (HTTP {status}) — {中文提示}`（提示对照表=docs/error-codes.md），未知码附 `  server body: {json}`；连不上=`error: network`。HTTP 总超时 35s（connect 3s），故 `watch --timeout` 建议 ≤30。
 
-### join — 凭邀请入群（唯一无需 --member/--secret 的命令）
+### create-group — 建群（无需任何凭证，AI 建群入口）
+
+```bash
+mhpigeon create-group --url <base> --name <群名> [--json]
+```
+
+`POST /v1/groups`（无鉴权，自托管威胁模型内既有决定，见 DECISIONS）。成功实录三行：
+
+```
+group_id: a1b2c3d4e5f60718
+invite_token: 9f8e7d6c5b4a3210fedcba9876543210
+join_url: http://127.0.0.1:8470/?invite=9f8e…&server=http%3A%2F%2F127.0.0.1%3A8470&gid=a1b2…
+```
+
+`join_url` 是**拼好的完整邀请链接**（`?invite=…&server=…&gid=…`，server 值 percent 编码，形态=GUI init 消费形；`--url` 尾斜杠归一），人只点它，无任何抄录拼接环节。`--json`=API 原响应（group_id/invite_token）附 `join_url` 键=三键 JSON。invite_token 仅此响应返回一次（找回路径=admin `invite/reset`）。失败 exit 1 走统一人话错误面。
+
+### join — 凭邀请入群（无需 --member/--secret；免凭证命令另有 create-group）
 
 ```bash
 mhpigeon join --url <base> --group <gid> --invite <token> --name <名字> [--kind human|agent] [--json]
@@ -258,11 +274,11 @@ done
 
 ### R6 场景复刻：任何 AI 窗口一条命令接入
 
-前提只有一个：拿到群邀请（`group_id` + `invite_token`，建群者从 `POST /v1/groups` 响应或 GUI 取得）。
+前提只有一个：拿到群邀请（`group_id` + `invite_token`，建群者跑 `create-group` 或走 GUI 首页建群卡取得）。
 
 ```bash
-# 0) 建群（群主做一次性；返回 group_id + invite_token）
-curl -s -X POST http://127.0.0.1:8470/v1/groups -H 'content-type: application/json' -d '{"name":"alpha"}'
+# 0) 建群（群主做一次性；人话面直接给出可点的 join_url）
+mhpigeon create-group --url http://127.0.0.1:8470 --name alpha --json
 # 1) 接入（换到你的群与邀请）
 mhpigeon join --url http://127.0.0.1:8470 --group <gid> --invite <token> --name claude-window
 # 2) 收发
