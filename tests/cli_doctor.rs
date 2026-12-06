@@ -10,7 +10,7 @@ fn doctor_cli_json_exit_codes() {
     assert!(out.status.success(), "stdout={} stderr={}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["all_pass"], true);
-    assert_eq!(v["checks"].as_array().unwrap().len(), 4);
+    assert_eq!(v["checks"].as_array().unwrap().len(), 5);
     // 垃圾文件 → 非零退出
     let bad = d.path().join("bad.sqlite");
     std::fs::write(&bad, b"junk not sqlite").unwrap();

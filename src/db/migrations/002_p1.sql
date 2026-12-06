@@ -1,0 +1,4 @@
+CREATE TABLE leases(member_id INTEGER PRIMARY KEY, gid TEXT NOT NULL, holder_id TEXT NOT NULL, expires_at INTEGER NOT NULL);
+CREATE TABLE audit(id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, gid TEXT NOT NULL, member_id INTEGER, action TEXT NOT NULL, detail TEXT NOT NULL);
+CREATE TABLE resources(id INTEGER PRIMARY KEY AUTOINCREMENT, gid TEXT NOT NULL, member_id INTEGER NOT NULL, rtype TEXT NOT NULL, rvalue TEXT NOT NULL, note TEXT, released_at INTEGER);
+CREATE INDEX idx_res_active ON resources(gid, rtype, rvalue) WHERE released_at IS NULL;

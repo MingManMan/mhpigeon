@@ -1,12 +1,14 @@
 //! doctor 离线体检（R4-M3：结构化输出，AI 可自助排障）。
-//! 4 项检查：integrity_check / schema_v1 / tables_present / settings_seeded。
+//! 5 项检查：integrity_check / schema_current / tables_present / settings_seeded / leases_live。
 //! 打开库失败时 run_cli 兜底为单条 db_openable 失败报告（不 panic）。
 
 use rusqlite::Connection;
 use serde::Serialize;
 
-/// 迁移 001 应建的真实表（sqlite_sequence 为 AUTOINCREMENT 系统表，不计）。
-const EXPECTED_TABLES: [&str; 5] = ["groups", "members", "messages", "cursors", "settings"];
+/// 迁移 001+002 应建的真实表（sqlite_sequence 为 AUTOINCREMENT 系统表，不计）。
+const EXPECTED_TABLES: [&str; 8] = [
+    "groups", "members", "messages", "cursors", "settings", "leases", "audit", "resources",
+];
 /// 迁移 001 随表种入的已知设置键。
 const EXPECTED_SETTINGS: [&str; 3] =
     ["message_max_bytes", "rate_limit_per_min", "retention_days"];
@@ -35,8 +37,9 @@ fn new_report(checks: Vec<Check>) -> DoctorReport {
     DoctorReport { all_pass, checks }
 }
 
-/// 对已打开的连接跑 4 项检查：integrity_check / schema_v1 / tables_present / settings_seeded。
-pub fn run_checks(conn: &Connection) -> DoctorReport {
+/// 对已打开的连接跑 5 项检查：integrity_check / schema_current / tables_present /
+/// settings_seeded / leases_live。时间一律走注入 Clock（红线 3）。
+pub fn run_checks(conn: &Connection, clock: &dyn crate::clock::Clock) -> DoctorReport {
     let mut checks: Vec<Check> = Vec::new();
 
     // 1) PRAGMA integrity_check：首行应为 "ok"。
@@ -46,13 +49,14 @@ pub fn run_checks(conn: &Connection) -> DoctorReport {
     };
     checks.push(Check { name: "integrity_check", ok, detail });
 
-    // 2) schema 版本：PRAGMA user_version 应为 1。
+    // 2) schema 版本：PRAGMA user_version 应为当前 SCHEMA_VERSION。
+    let sv = crate::db::SCHEMA_VERSION;
     let (ok, detail) = match crate::db::user_version(conn) {
-        Ok(1) => (true, "user_version=1".to_string()),
-        Ok(v) => (false, format!("user_version={v}, expected 1")),
+        Ok(v) if v == sv => (true, format!("user_version={v}")),
+        Ok(v) => (false, format!("user_version={v}, expected {sv}")),
         Err(e) => (false, e.to_string()),
     };
-    checks.push(Check { name: "schema_v1", ok, detail });
+    checks.push(Check { name: "schema_current", ok, detail });
 
     // 3) 5 张真实表全在 sqlite_master；detail 列出缺失名。
     let mut missing: Vec<&str> = Vec::new();
@@ -98,6 +102,17 @@ pub fn run_checks(conn: &Connection) -> DoctorReport {
     };
     checks.push(Check { name: "settings_seeded", ok: detail == "all seeded", detail });
 
+    // 5) leases_live：未过期租约数（信息项，恒 ok；表不存在=v1 旧库 → fail 记错误）。
+    let (ok, detail) = match conn.query_row(
+        "SELECT COUNT(*) FROM leases WHERE expires_at > ?1",
+        [clock.now_ms() as i64],
+        |r| r.get::<_, i64>(0),
+    ) {
+        Ok(n) => (true, format!("live_leases={n}")),
+        Err(e) => (false, e.to_string()),
+    };
+    checks.push(Check { name: "leases_live", ok, detail });
+
     new_report(checks)
 }
 
@@ -115,7 +130,7 @@ pub fn run_cli(db_path: &std::path::Path) -> DoctorReport {
         db_path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     ) {
-        Ok(conn) => run_checks(&conn),
+        Ok(conn) => run_checks(&conn, &crate::clock::SystemClock),
         Err(e) => new_report(vec![Check {
             name: "db_openable",
             ok: false,
@@ -132,9 +147,9 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("db.sqlite");
         let conn = crate::db::open(&p).unwrap();
-        let report = run_checks(&conn);
+        let report = run_checks(&conn, &crate::clock::MockClock::new(1_000_000));
         assert!(report.all_pass(), "checks={:?}", report.checks);
-        assert_eq!(report.checks.len(), 4);
+        assert_eq!(report.checks.len(), 5);
     }
     #[test]
     fn missing_tables_detected() {
@@ -145,7 +160,7 @@ mod tests {
             c.execute_batch("CREATE TABLE groups(id TEXT PRIMARY KEY);").unwrap();
         }
         let conn = rusqlite::Connection::open(&p).unwrap();
-        let report = run_checks(&conn);
+        let report = run_checks(&conn, &crate::clock::MockClock::new(1_000_000));
         assert!(!report.all_pass());
         assert!(report.checks.iter().any(|c| c.name == "tables_present" && !c.ok));
     }

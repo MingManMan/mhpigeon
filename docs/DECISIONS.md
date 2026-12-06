@@ -13,3 +13,5 @@
 - 2026-12-06 | HTTP 形态定稿 | POST 创建/入群返 200（非 201）、healthz=Json("ok")、acks={} | 计划钉死原话偏离，REST 简化取向，客户端从简；以 README API 表为准
 - 2026-12-06 | `?ack` 仅认 true/false 其余 400 bad_request（新增通用码） | 终审 Important⑤：静默消费位点危险；P1 通用参数错误复用 bad_request | 终审后修复
 - 2026-12-06 | doctor 只读化 | open_with_flags(READ_ONLY)+缺库 fail 短路，承诺零写入(INV04)；垃圾库报告改为逐项 4 失败（sqlite 惰性读头，detail 更全） | 终审 Important①：假阳性修复
+- 2026-12-06 | 迁移事务化 | 一迁移=一事务（unchecked_transaction+execute_batch，半途失败 drop 自动 ROLLBACK 零残留）| 触发=002 前终审 Minor②要求；路线=rusqlite 0.32 unchecked_transaction，失败上抛（P1-1）
+- 2026-12-06 | 热备条件收窄 | "存在+ver==0+有表"改为"存在+0<ver<SCHEMA_VERSION+有表"：ver=0 陌生库直接迁移不再热备，本体系 v1 库升级前热备不变（.bak-pre1/with_extension 现状保留）| P1-1 规格字面；既有 backup 测试随之改 legacy_v0_db_migrated_without_backup
