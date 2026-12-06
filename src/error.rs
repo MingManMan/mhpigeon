@@ -4,6 +4,7 @@ use axum::response::IntoResponse;
 pub enum ApiError {
     GroupNotFound,
     MemberNotFound,
+    MessageNotFound,
     MemberSecretInvalid,
     InviteInvalid,
     NameTaken,
@@ -20,6 +21,7 @@ impl ApiError {
         match self {
             Self::GroupNotFound => "group_not_found",
             Self::MemberNotFound => "member_not_found",
+            Self::MessageNotFound => "message_not_found",
             Self::MemberSecretInvalid => "member_secret_invalid",
             Self::InviteInvalid => "invite_invalid",
             Self::NameTaken => "name_taken",
@@ -34,7 +36,7 @@ impl ApiError {
     pub fn status(&self) -> u16 {
         match self {
             Self::MemberSecretInvalid | Self::InviteInvalid => 401,
-            Self::GroupNotFound | Self::MemberNotFound => 404,
+            Self::GroupNotFound | Self::MemberNotFound | Self::MessageNotFound => 404,
             Self::NameTaken | Self::LeaseHeld | Self::SlotTaken => 409,
             Self::RateLimited => 429,
             Self::MessageTooLarge | Self::KindInvalid => 400,
@@ -66,6 +68,7 @@ mod tests {
     fn codes_are_stable_strings() {
         assert_eq!(ApiError::GroupNotFound.code(), "group_not_found");
         assert_eq!(ApiError::MemberNotFound.code(), "member_not_found");
+        assert_eq!(ApiError::MessageNotFound.code(), "message_not_found");
         assert_eq!(ApiError::MemberSecretInvalid.code(), "member_secret_invalid");
         assert_eq!(ApiError::InviteInvalid.code(), "invite_invalid");
         assert_eq!(ApiError::NameTaken.code(), "name_taken");
@@ -83,6 +86,7 @@ mod tests {
         assert_eq!(ApiError::InviteInvalid.status(), 401);
         assert_eq!(ApiError::GroupNotFound.status(), 404);
         assert_eq!(ApiError::MemberNotFound.status(), 404);
+        assert_eq!(ApiError::MessageNotFound.status(), 404);
         assert_eq!(ApiError::NameTaken.status(), 409);
         assert_eq!(ApiError::LeaseHeld.status(), 409);
         assert_eq!(ApiError::SlotTaken.status(), 409);

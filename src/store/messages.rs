@@ -1,0 +1,276 @@
+//! store/messages：位点单调(INV01)、DM 仅参与方可见、尺寸/限流、ack。
+
+use crate::clock::Clock;
+use crate::error::{ApiError, ApiResult};
+use rusqlite::OptionalExtension;
+
+/// messages 表的 store 层行。
+#[derive(Debug, Clone)]
+pub struct Message {
+    pub id: i64,
+    pub group_id: String,
+    pub from_member_id: i64,
+    pub to_member_id: Option<i64>,
+    pub level: i64,
+    pub body: String,
+    pub created_at: i64,
+    pub acked_at: Option<i64>,
+}
+
+const MSG_COLS: &str =
+    "id, group_id, from_member_id, to_member_id, level, body, created_at, acked_at";
+
+fn map_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
+    Ok(Message {
+        id: r.get(0)?,
+        group_id: r.get(1)?,
+        from_member_id: r.get(2)?,
+        to_member_id: r.get(3)?,
+        level: r.get(4)?,
+        body: r.get(5)?,
+        created_at: r.get(6)?,
+        acked_at: r.get(7)?,
+    })
+}
+
+/// 读成员在该群的位点；无行视为 0（从头开始）。
+fn cursor_of(
+    conn: &rusqlite::Connection,
+    group_id: &str,
+    member_id: i64,
+) -> rusqlite::Result<i64> {
+    Ok(conn
+        .query_row(
+            "SELECT last_msg_id FROM cursors WHERE member_id = ?1 AND group_id = ?2",
+            rusqlite::params![member_id, group_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+        .unwrap_or(0))
+}
+
+/// 发消息：①尺寸上限 ②每分钟限流 ③发方必须存在（member_group 防跨群伪造）
+/// ④DM 收件人须属同群 ⑤INSERT created_at=now。返回完整行（acked_at=None）。
+pub fn send(
+    conn: &rusqlite::Connection,
+    from: i64,
+    to: Option<i64>,
+    level: i64,
+    body: String,
+    clock: &dyn Clock,
+) -> ApiResult<Message> {
+    let max_bytes = crate::store::setting_i64(conn, "message_max_bytes");
+    if body.len() as i64 > max_bytes {
+        return Err(ApiError::MessageTooLarge);
+    }
+    let limit = crate::store::setting_i64(conn, "rate_limit_per_min");
+    let now = clock.now_ms() as i64;
+    let since = now - 60_000;
+    let recent: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM messages WHERE from_member_id = ?1 AND created_at >= ?2",
+        rusqlite::params![from, since],
+        |r| r.get(0),
+    )?;
+    if recent >= limit {
+        return Err(ApiError::RateLimited);
+    }
+    let gid = crate::store::members::member_group(conn, from)?;
+    if let Some(t) = to {
+        crate::store::members::get_member(conn, &gid, t)?;
+    }
+    conn.execute(
+        "INSERT INTO messages(group_id, from_member_id, to_member_id, level, body, created_at) \
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![gid, from, to, level, body, now],
+    )?;
+    Ok(Message {
+        id: conn.last_insert_rowid(),
+        group_id: gid,
+        from_member_id: from,
+        to_member_id: to,
+        level,
+        body,
+        created_at: now,
+        acked_at: None,
+    })
+}
+
+/// 拉取：仅返回 id > 本成员该群位点、且对该成员可见（广播 or 本人 DM 收发）的消息，
+/// 按 id 升序。ack=true 且结果非空时推进位点——UPSERT 用 MAX 保证只进不退(INV01)；
+/// ack=false 绝不写 cursors。
+pub fn poll(
+    conn: &rusqlite::Connection,
+    group_id: &str,
+    member_id: i64,
+    ack: bool,
+    clock: &dyn Clock,
+) -> ApiResult<Vec<Message>> {
+    let _ = clock; // 位点表不含时间戳，poll 无需 now_ms
+    let cur = cursor_of(conn, group_id, member_id)?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {MSG_COLS} FROM messages \
+         WHERE group_id = ?1 AND id > ?2 \
+           AND (to_member_id IS NULL OR to_member_id = ?3 OR from_member_id = ?3) \
+         ORDER BY id"
+    ))?;
+    let rows: Vec<Message> = stmt
+        .query_map(rusqlite::params![group_id, cur, member_id], map_message)?
+        .collect::<rusqlite::Result<_>>()?;
+    if ack && !rows.is_empty() {
+        let max_id = rows.iter().map(|m| m.id).max().unwrap();
+        conn.execute(
+            "INSERT INTO cursors(member_id, group_id, last_msg_id) VALUES(?1, ?2, ?3) \
+             ON CONFLICT(member_id, group_id) DO UPDATE \
+             SET last_msg_id = MAX(cursors.last_msg_id, excluded.last_msg_id)",
+            rusqlite::params![member_id, group_id, max_id],
+        )?;
+    }
+    Ok(rows)
+}
+
+/// ack：仅本群参与者（收发任一方）可对该消息置 acked_at=now；
+/// 命中 0 行（不存在/非参与者）→ MessageNotFound。不推进位点。
+pub fn ack_one(
+    conn: &rusqlite::Connection,
+    group_id: &str,
+    member_id: i64,
+    msg_id: i64,
+    clock: &dyn Clock,
+) -> ApiResult<()> {
+    let n = conn.execute(
+        "UPDATE messages SET acked_at = ?1 \
+         WHERE id = ?2 AND group_id = ?3 \
+           AND (to_member_id = ?4 OR from_member_id = ?4)",
+        rusqlite::params![clock.now_ms() as i64, msg_id, group_id, member_id],
+    )?;
+    if n == 0 {
+        return Err(ApiError::MessageNotFound);
+    }
+    Ok(())
+}
+
+/// 未读数：位点之后、该成员可见、且尚未 ack 的消息条数。
+pub fn unread_count(
+    conn: &rusqlite::Connection,
+    group_id: &str,
+    member_id: i64,
+) -> rusqlite::Result<i64> {
+    let cur = cursor_of(conn, group_id, member_id)?;
+    conn.query_row(
+        "SELECT COUNT(*) FROM messages \
+         WHERE group_id = ?1 AND id > ?2 AND acked_at IS NULL \
+           AND (to_member_id IS NULL OR to_member_id = ?3 OR from_member_id = ?3)",
+        rusqlite::params![group_id, cur, member_id],
+        |r| r.get(0),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::MockClock;
+    use crate::store::groups::create_group;
+    use crate::store::members::join;
+    fn setup() -> (rusqlite::Connection, String, String, MockClock) {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("t.sqlite");
+        std::mem::forget(d);
+        let c = crate::db::open(&p).unwrap();
+        let g = create_group(&c, "g", &MockClock::new(0)).unwrap();
+        (c, g.id, g.invite_token, MockClock::new(1000))
+    }
+    fn member(c: &rusqlite::Connection, inv: &str, n: &str, ck: &MockClock) -> i64 {
+        join(c, inv, n, "agent", ck).unwrap().0.id
+    }
+    #[test]
+    fn broadcast_poll_advances_and_second_poll_empty() {
+        let (c, gid, inv, ck) = setup();
+        let a = member(&c, &inv, "a", &ck);
+        let b = member(&c, &inv, "b", &ck);
+        ck.set(2000);
+        send(&c, a, None, 0, "hello".into(), &ck).unwrap();
+        let got = poll(&c, &gid, b, true, &ck).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].body, "hello");
+        assert_eq!(got[0].level, 0);
+        assert!(poll(&c, &gid, b, true, &ck).unwrap().is_empty(), "位点推进后不得重发(INV01)");
+        // 发方也能看到群广播
+        assert_eq!(poll(&c, &gid, a, true, &ck).unwrap().len(), 1);
+    }
+    #[test]
+    fn poll_without_ack_does_not_advance() {
+        let (c, gid, inv, ck) = setup();
+        let a = member(&c, &inv, "a", &ck);
+        let b = member(&c, &inv, "b", &ck);
+        send(&c, a, None, 0, "x".into(), &ck).unwrap();
+        assert_eq!(poll(&c, &gid, b, false, &ck).unwrap().len(), 1);
+        assert_eq!(poll(&c, &gid, b, false, &ck).unwrap().len(), 1, "ack=false 不得推进位点");
+        assert_eq!(poll(&c, &gid, b, true, &ck).unwrap().len(), 1);
+        assert!(poll(&c, &gid, b, false, &ck).unwrap().is_empty());
+    }
+    #[test]
+    fn dm_visible_only_to_participants() {
+        let (c, gid, inv, ck) = setup();
+        let a = member(&c, &inv, "a", &ck);
+        let b = member(&c, &inv, "b", &ck);
+        let e = member(&c, &inv, "eve", &ck);
+        send(&c, a, Some(b), 0, "secret".into(), &ck).unwrap();
+        assert_eq!(poll(&c, &gid, b, true, &ck).unwrap().len(), 1);
+        assert!(poll(&c, &gid, e, true, &ck).unwrap().is_empty(), "DM 对局外人不可见");
+        assert_eq!(poll(&c, &gid, a, true, &ck).unwrap().len(), 1, "发方可见自己发出的 DM");
+    }
+    #[test]
+    fn cursor_monotonic_no_redelivery() {
+        let (c, gid, inv, ck) = setup();
+        let a = member(&c, &inv, "a", &ck);
+        let b = member(&c, &inv, "b", &ck);
+        send(&c, a, None, 0, "m1".into(), &ck).unwrap();
+        assert_eq!(poll(&c, &gid, b, true, &ck).unwrap().len(), 1);
+        send(&c, a, None, 0, "m2".into(), &ck).unwrap();
+        let got = poll(&c, &gid, b, true, &ck).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].body, "m2", "位点只进不退(INV01)");
+    }
+    #[test]
+    fn dm_rejects_unknown_recipient() {
+        let (c, _gid, inv, ck) = setup();
+        let a = member(&c, &inv, "a", &ck);
+        let e = send(&c, a, Some(9999), 0, "hi".into(), &ck).unwrap_err();
+        assert_eq!(e.code(), "member_not_found");
+    }
+    #[test]
+    fn oversize_body_is_message_too_large() {
+        let (c, _gid, inv, ck) = setup();
+        let a = member(&c, &inv, "a", &ck);
+        let big = "x".repeat(65537);
+        let e = send(&c, a, None, 0, big, &ck).unwrap_err();
+        assert_eq!(e.code(), "message_too_large");
+        send(&c, a, None, 0, "x".repeat(65536), &ck).unwrap(); // 边界内通过
+    }
+    #[test]
+    fn rate_limit_60_per_min_then_recovery() {
+        let (c, _gid, inv, ck) = setup();
+        let a = member(&c, &inv, "a", &ck);
+        for _ in 0..60 {
+            send(&c, a, None, 0, "m".into(), &ck).unwrap();
+        }
+        let e = send(&c, a, None, 0, "m".into(), &ck).unwrap_err();
+        assert_eq!(e.code(), "rate_limited");
+        ck.advance(61_000);
+        send(&c, a, None, 0, "m".into(), &ck).unwrap();
+    }
+    #[test]
+    fn level_passthrough_and_ack_one_sets_acked_at() {
+        let (c, gid, inv, ck) = setup();
+        let a = member(&c, &inv, "a", &ck);
+        let b = member(&c, &inv, "b", &ck);
+        let m = send(&c, a, Some(b), 2, "block msg".into(), &ck).unwrap();
+        assert_eq!(m.level, 2);
+        assert_eq!(unread_count(&c, &gid, b).unwrap(), 1);
+        ck.set(8888);
+        ack_one(&c, &gid, b, m.id, &ck).unwrap();
+        let got = poll(&c, &gid, b, false, &ck).unwrap();
+        assert_eq!(got[0].acked_at, Some(8888));
+        assert_eq!(unread_count(&c, &gid, b).unwrap(), 0);
+    }
+}
