@@ -1,0 +1,153 @@
+//! doctor 离线体检（R4-M3：结构化输出，AI 可自助排障）。
+//! 4 项检查：integrity_check / schema_v1 / tables_present / settings_seeded。
+//! 打开库失败时 run_cli 兜底为单条 db_openable 失败报告（不 panic）。
+
+use rusqlite::Connection;
+use serde::Serialize;
+
+/// 迁移 001 应建的真实表（sqlite_sequence 为 AUTOINCREMENT 系统表，不计）。
+const EXPECTED_TABLES: [&str; 5] = ["groups", "members", "messages", "cursors", "settings"];
+/// 迁移 001 随表种入的已知设置键。
+const EXPECTED_SETTINGS: [&str; 3] =
+    ["message_max_bytes", "rate_limit_per_min", "retention_days"];
+
+#[derive(Debug, Serialize)]
+pub struct Check {
+    pub name: &'static str,
+    pub ok: bool,
+    pub detail: String,
+}
+
+#[derive(Serialize)]
+pub struct DoctorReport {
+    pub all_pass: bool,
+    pub checks: Vec<Check>,
+}
+
+impl DoctorReport {
+    pub fn all_pass(&self) -> bool {
+        self.checks.iter().all(|c| c.ok)
+    }
+}
+
+fn new_report(checks: Vec<Check>) -> DoctorReport {
+    let all_pass = checks.iter().all(|c| c.ok);
+    DoctorReport { all_pass, checks }
+}
+
+/// 对已打开的连接跑 4 项检查：integrity_check / schema_v1 / tables_present / settings_seeded。
+pub fn run_checks(conn: &Connection) -> DoctorReport {
+    let mut checks: Vec<Check> = Vec::new();
+
+    // 1) PRAGMA integrity_check：首行应为 "ok"。
+    let (ok, detail) = match conn.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)) {
+        Ok(s) => (s == "ok", s),
+        Err(e) => (false, e.to_string()),
+    };
+    checks.push(Check { name: "integrity_check", ok, detail });
+
+    // 2) schema 版本：PRAGMA user_version 应为 1。
+    let (ok, detail) = match crate::db::user_version(conn) {
+        Ok(1) => (true, "user_version=1".to_string()),
+        Ok(v) => (false, format!("user_version={v}, expected 1")),
+        Err(e) => (false, e.to_string()),
+    };
+    checks.push(Check { name: "schema_v1", ok, detail });
+
+    // 3) 5 张真实表全在 sqlite_master；detail 列出缺失名。
+    let mut missing: Vec<&str> = Vec::new();
+    let mut query_err: Option<String> = None;
+    for t in EXPECTED_TABLES {
+        match conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+            [t],
+            |r| r.get::<_, i64>(0),
+        ) {
+            Ok(n) if n > 0 => {}
+            Ok(_) => missing.push(t),
+            Err(e) => {
+                query_err = Some(e.to_string());
+                break;
+            }
+        }
+    }
+    let detail = match query_err {
+        Some(e) => e,
+        None if missing.is_empty() => "all present".to_string(),
+        None => format!("missing: {}", missing.join(",")),
+    };
+    checks.push(Check { name: "tables_present", ok: detail == "all present", detail });
+
+    // 4) 3 个已知设置键齐全；detail 列出缺失键。
+    let mut missing: Vec<&str> = Vec::new();
+    let mut query_err: Option<String> = None;
+    for k in EXPECTED_SETTINGS {
+        match conn.query_row("SELECT COUNT(*) FROM settings WHERE key=?1", [k], |r| r.get::<_, i64>(0)) {
+            Ok(n) if n > 0 => {}
+            Ok(_) => missing.push(k),
+            Err(e) => {
+                query_err = Some(e.to_string());
+                break;
+            }
+        }
+    }
+    let detail = match query_err {
+        Some(e) => e,
+        None if missing.is_empty() => "all seeded".to_string(),
+        None => format!("missing: {}", missing.join(",")),
+    };
+    checks.push(Check { name: "settings_seeded", ok: detail == "all seeded", detail });
+
+    new_report(checks)
+}
+
+/// CLI 入口：打开库（失败→单条 db_openable 失败报告，不 panic），成功则跑 run_checks。
+pub fn run_cli(db_path: &std::path::Path) -> DoctorReport {
+    match crate::db::open(db_path) {
+        Ok(conn) => run_checks(&conn),
+        Err(e) => new_report(vec![Check {
+            name: "db_openable",
+            ok: false,
+            detail: e.to_string(),
+        }]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fresh_db_all_pass() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("db.sqlite");
+        let conn = crate::db::open(&p).unwrap();
+        let report = run_checks(&conn);
+        assert!(report.all_pass(), "checks={:?}", report.checks);
+        assert_eq!(report.checks.len(), 4);
+    }
+    #[test]
+    fn missing_tables_detected() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("half.sqlite");
+        {
+            let c = rusqlite::Connection::open(&p).unwrap();
+            c.execute_batch("CREATE TABLE groups(id TEXT PRIMARY KEY);").unwrap();
+        }
+        let conn = rusqlite::Connection::open(&p).unwrap();
+        let report = run_checks(&conn);
+        assert!(!report.all_pass());
+        assert!(report.checks.iter().any(|c| c.name == "tables_present" && !c.ok));
+    }
+    #[test]
+    fn run_cli_unopenable_db_is_single_failed_check() {
+        // 回归：垃圾文件走 run_cli 兜底——不 panic，单条 db_openable 失败报告。
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("bad.sqlite");
+        std::fs::write(&p, b"junk not sqlite").unwrap();
+        let report = run_cli(&p);
+        assert!(!report.all_pass());
+        assert_eq!(report.checks.len(), 1);
+        assert_eq!(report.checks[0].name, "db_openable");
+        assert!(!report.checks[0].ok);
+    }
+}

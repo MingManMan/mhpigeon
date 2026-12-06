@@ -16,6 +16,13 @@ enum Cmd {
         #[arg(long, default_value = "127.0.0.1:8470")]
         listen: String,
     },
+    /// 体检数据库并输出诊断
+    Doctor {
+        #[arg(long, default_value = "pigeon.sqlite")]
+        db: std::path::PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[tokio::main]
@@ -40,6 +47,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let _ = tokio::signal::ctrl_c().await;
                 })
                 .await?;
+        }
+        Cmd::Doctor { db, json } => {
+            let report = mhpigeon::doctor::run_cli(&db);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                for c in &report.checks {
+                    println!("{} {}: {}", if c.ok { "ok" } else { "fail" }, c.name, c.detail);
+                }
+                println!("{}", if report.all_pass() { "ALL PASS" } else { "FAILED" });
+            }
+            if !report.all_pass() {
+                std::process::exit(1);
+            }
         }
     }
     Ok(())
