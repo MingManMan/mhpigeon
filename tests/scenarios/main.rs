@@ -6,6 +6,7 @@ mod p1_locks;
 mod p1_settings;
 mod p1_watch;
 mod p2_backlog;
+mod p2_full_chain;
 mod p2_invite_reset;
 mod p2_progress;
 mod p2_secrets;
