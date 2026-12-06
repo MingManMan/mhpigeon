@@ -15,3 +15,6 @@
 - 2026-12-06 | doctor 只读化 | open_with_flags(READ_ONLY)+缺库 fail 短路，承诺零写入(INV04)；垃圾库报告改为逐项 4 失败（sqlite 惰性读头，detail 更全） | 终审 Important①：假阳性修复
 - 2026-12-06 | 迁移事务化 | 一迁移=一事务（unchecked_transaction+execute_batch，半途失败 drop 自动 ROLLBACK 零残留）| 触发=002 前终审 Minor②要求；路线=rusqlite 0.32 unchecked_transaction，失败上抛（P1-1）
 - 2026-12-06 | 热备条件裁定 | `ver < SCHEMA_VERSION ∧ tables>0` 即备份（含 ver=0 陌生库）——保护对象是一切待升级既有库，与版本号无关；任务书 `0 <` 为控制者笔误已纠正 | P1-1 偏离①裁决
+- 2026-12-06 | join 即心跳 | join 的 INSERT 同写 last_seen_at=now（入群即声明在线）；返回结构体 last_seen_at 字段仍 None（既有 store 单测不受影响）| P1-3 红测试 status_shows_watching_and_last_seen 断言语义，控制者批准，store 最小改动一行
+- 2026-12-06 | watch 长轮询语义 | 进 loop 前取 watch 租约 TTL=max(5s,2×timeout)，每轮 poll 后自续租（同 holder 恒 Ok；持有者断→TTL 过期→他人接管，INV05 HTTP 面）；等待预算用 std::time::Instant 墙钟 deadline 仅作循环退出条件，非业务时间源（业务时间 lease/last_seen 全走注入 Clock）；锁纪律=每轮 lock→poll→drop→sleep，绝不持锁跨 sleep | P1-3 任务书钉死
+- 2026-12-06 | status 契约增字段 | 每成员对象 +last_seen(i64|null)/watching(bool)/watch_holder(str|null)；held_by 按成员 N+1 查询（成员数十级 by design 不 JOIN），复用同一次 db.lock() | P1-3

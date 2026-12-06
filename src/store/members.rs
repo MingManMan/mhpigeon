@@ -50,6 +50,8 @@ fn map_member(r: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
 /// 入群：先校验 kind∈{human,agent}，按 invite 找群；生成 32 字节随机 secret，
 /// 落库存 sha256_hex(secret)，明文 secret 仅此一次随返回值给出。
 /// UNIQUE(group_id,name) 冲突 → NameTaken。
+/// 入群即心跳：last_seen_at 与 created_at 同写 now（P1-3 语义，入群声明在线）。
+/// 返回结构体的 last_seen_at 仍为 None（描述"入库前"的成员，与既有单测一致）。
 pub fn join(
     conn: &rusqlite::Connection,
     invite: &str,
@@ -64,10 +66,11 @@ pub fn join(
         .ok_or(ApiError::InviteInvalid)?;
     let secret = rand_hex(32);
     let secret_hash = sha256_hex(&secret);
+    let now = clock.now_ms() as i64;
     match conn.execute(
-        "INSERT INTO members(group_id, name, kind, secret_hash, created_at) \
-         VALUES(?1, ?2, ?3, ?4, ?5)",
-        rusqlite::params![group.id, name, kind, secret_hash, clock.now_ms() as i64],
+        "INSERT INTO members(group_id, name, kind, secret_hash, created_at, last_seen_at) \
+         VALUES(?1, ?2, ?3, ?4, ?5, ?5)",
+        rusqlite::params![group.id, name, kind, secret_hash, now],
     ) {
         // 本表层 members 只有 UNIQUE(group_id,name) 一个唯一约束会撞到这里。
         Err(rusqlite::Error::SqliteFailure(fe, _))

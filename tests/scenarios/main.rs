@@ -1,3 +1,4 @@
 #[path = "../common/mod.rs"]
 mod common;
+mod p1_watch;
 mod two_member_chat;

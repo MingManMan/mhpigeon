@@ -34,7 +34,10 @@ VM=node2 ./vrun.sh           # 换 VM
 | POST | `/v1/groups/{gid}/messages` | 发信 `{body, to?, level?}` | 成员 |
 | GET | `/v1/groups/{gid}/messages` | 拉信 `?ack=true|false`（默认 true 推进位点；DM 仅参与方可见） | 成员 |
 | POST | `/v1/groups/{gid}/acks` | 单条回执 `{message_id}`（不推进位点） | 成员 |
-| GET | `/v1/groups/{gid}/status` | 成员/在线/未读 | 成员 |
+| GET | `/v1/groups/{gid}/status` | 成员/在线/未读 + `last_seen`/`watching`/`watch_holder` | 成员 |
+| POST | `/v1/groups/{gid}/lease` | 取 watch 租约 `{holder_id, ttl_ms?}` → `{expires_at}`；他人活跃持有→409 | 成员 |
+| POST | `/v1/groups/{gid}/lease/release` | 释放租约 `{holder_id}`（非持有者→409，已过期→幂等 200） | 成员 |
+| GET | `/v1/groups/{gid}/watch` | 长轮询收信 `?holder=<必填>&timeout=<秒，缺省20，clamp 0.05..60>` → `{messages}`；持租约排队（他 holder 在场→409），等满预算空手回 `[]` | 成员 |
 | GET | `/healthz` | 存活 | 无 |
 
 成员鉴权头：`X-Pigeon-Member: <id>` + `X-Pigeon-Secret: <secret>`。错误统一 `{"error":"<稳定码>"}`（400/401/404/409/429/500），码表见 `src/error.rs`。
@@ -52,7 +55,7 @@ mhpigeon doctor --db <path> [--json]          # 离线体检：integrity/schema/
 src/{main,lib,state,clock,error,doctor}.rs   顶层
 src/db/          打开+内嵌迁移（PRAGMA user_version，迁移前热备）
 src/store/       纯 SQLite 逻辑（groups/members/messages；时间一律注入 Clock）
-src/http/        axum 路由+成员鉴权（7 端点）
+src/http/        axum 路由+成员鉴权（10 端点）
 tests/           集成测试（真 HTTP+随机端口+MockClock）+ scenarios/ 验收剧本
 vrun.sh          测试门禁：VM 内执行（见上）
 ```

@@ -1,4 +1,5 @@
-//! 7 个 handler：全部 Json 进出；DB 一律经 `state.db.lock().await`（单写者 by design）。
+//! 10 个 handler：全部 Json 进出；DB 一律经 `state.db.lock().await`（单写者 by design）。
+//! 例外：watch 长轮询按轮次取锁（每轮 lock→poll→drop→sleep），绝不持锁跨 sleep。
 //! store 错误经 ApiError 的 IntoResponse 自动输出 {"error": code}。
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -36,6 +37,18 @@ pub struct MsgReq {
 #[derive(Deserialize)]
 pub struct AckReq {
     pub message_id: i64,
+}
+
+#[derive(Deserialize)]
+pub struct LeaseReq {
+    pub holder_id: String,
+    #[serde(default)]
+    pub ttl_ms: Option<i64>,
+}
+
+#[derive(Deserialize)]
+pub struct ReleaseReq {
+    pub holder_id: String,
 }
 
 pub async fn healthz() -> Json<Value> {
@@ -109,6 +122,79 @@ pub async fn post_ack(
     Ok(Json(json!({})))
 }
 
+pub async fn lease_acquire(
+    State(state): State<Arc<AppState>>,
+    ctx: MemberCtx,
+    Json(req): Json<LeaseReq>,
+) -> ApiResult<Json<Value>> {
+    let ttl = req.ttl_ms.unwrap_or(crate::store::leases::DEFAULT_LEASE_TTL_MS);
+    let db = state.db.lock().await;
+    let l = crate::store::leases::acquire(&db, &ctx.gid, ctx.member_id, &req.holder_id, ttl, &*state.clock)?;
+    Ok(Json(json!({ "expires_at": l.expires_at })))
+}
+
+pub async fn lease_release(
+    State(state): State<Arc<AppState>>,
+    ctx: MemberCtx,
+    Json(req): Json<ReleaseReq>,
+) -> ApiResult<Json<Value>> {
+    let db = state.db.lock().await;
+    crate::store::leases::release(&db, &ctx.gid, ctx.member_id, &req.holder_id, &*state.clock)?;
+    Ok(Json(json!({})))
+}
+
+/// watch 长轮询（CLI/服务器 agent 收信主通道）：以租约实现"一格一哨"排队——
+/// 同一成员并发 watch，第二个 holder 直接 409 lease_held，客户端退避重试。
+/// 每轮自续租（同 holder 恒 Ok）：持有者死亡→停止续租→TTL 过期→他人可接管。
+/// 等待预算用 std::time::Instant 墙钟 deadline，仅作循环退出条件，非业务时间源
+/// （业务时间——lease/last_seen——全程走注入 Clock）。
+/// 锁纪律：每轮迭代 lock→poll→drop 块结束自动释放，绝不持锁跨 sleep。
+pub async fn watch(
+    State(state): State<Arc<AppState>>,
+    ctx: MemberCtx,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let holder = q.get("holder").map(String::as_str).unwrap_or("");
+    if holder.is_empty() {
+        return Err(ApiError::BadRequest); // 缺/空 holder 必填（trim 空由 store 再拦一层）
+    }
+    // timeout 严格解析：沿用 ?ack 纪律，乱值一律 400；有限性必查——NaN/inf 进
+    // Duration::from_secs_f64 会 panic。缺省 20s，clamp 0.05..60。
+    let timeout = match q.get("timeout") {
+        None => 20.0,
+        Some(s) => s.parse::<f64>().map_err(|_| ApiError::BadRequest)?,
+    };
+    if !timeout.is_finite() {
+        return Err(ApiError::BadRequest);
+    }
+    let timeout = timeout.clamp(0.05, 60.0);
+    let timeout_ms = (timeout * 1000.0) as i64;
+    // TTL 盖住整段预算：循环最跑 timeout 秒 + 尾部迭代余量，2×timeout（≥5s）后必过期。
+    let ttl = (timeout_ms * 2).max(5_000);
+    {
+        let db = state.db.lock().await;
+        crate::store::leases::acquire(&db, &ctx.gid, ctx.member_id, holder, ttl, &*state.clock)?;
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs_f64(timeout);
+    loop {
+        let got = {
+            let db = state.db.lock().await;
+            crate::store::messages::poll(&db, &ctx.gid, ctx.member_id, true, &*state.clock)?
+        }; // db 在此 drop——下面要 sleep
+        if !got.is_empty() {
+            return Ok(Json(json!({ "messages": got })));
+        }
+        if std::time::Instant::now() >= deadline {
+            return Ok(Json(json!({ "messages": [] })));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        {
+            let db = state.db.lock().await;
+            crate::store::leases::acquire(&db, &ctx.gid, ctx.member_id, holder, ttl, &*state.clock)?;
+        }
+    }
+}
+
 pub async fn status(
     State(state): State<Arc<AppState>>,
     ctx: MemberCtx,
@@ -119,12 +205,17 @@ pub async fn status(
     let mut arr = Vec::new();
     for m in crate::store::members::list_members(&db, &ctx.gid)? {
         let unread = crate::store::messages::unread_count(&db, &ctx.gid, m.id)?;
+        // N+1 查询（成员数十级）by design，不优化成 JOIN；复用同一次 db.lock()。
+        let lease = crate::store::leases::held_by(&db, &ctx.gid, m.id, &*state.clock)?;
         arr.push(json!({
             "id": m.id,
             "name": m.name,
             "kind": m.kind,
             "online": m.last_seen_at.is_some_and(|t| now_ms - t <= 90_000),
             "unread": unread,
+            "last_seen": m.last_seen_at,
+            "watching": lease.is_some(),
+            "watch_holder": lease.as_ref().map(|l| l.holder_id.clone()),
         }));
     }
     Ok(Json(json!({ "group_id": ctx.gid, "members": arr })))
