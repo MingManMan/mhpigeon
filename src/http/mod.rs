@@ -1,4 +1,4 @@
-//! axum 路由装配：healthz + /v1 下 9 个端点（含 lease/lease.release/watch）。状态 = Arc<AppState>。
+//! axum 路由装配：healthz + /v1 下 10 个端点（含 lease/lease.release/watch/audit）。状态 = Arc<AppState>。
 pub mod auth;
 pub mod routes;
 
@@ -22,5 +22,7 @@ pub fn router(state: Arc<AppState>) -> axum::Router {
         .route("/v1/groups/{gid}/lease", post(routes::lease_acquire))
         .route("/v1/groups/{gid}/lease/release", post(routes::lease_release))
         .route("/v1/groups/{gid}/watch", get(routes::watch))
+        // P1-5：全局管理路径，admin Bearer token 独立鉴权（handler 内完成），无 MemberCtx。
+        .route("/v1/audit", get(routes::audit_list))
         .with_state(state)
 }

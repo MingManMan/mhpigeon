@@ -1,4 +1,4 @@
-//! 10 个 handler：全部 Json 进出；DB 一律经 `state.db.lock().await`（单写者 by design）。
+//! 11 个 handler：全部 Json 进出；DB 一律经 `state.db.lock().await`（单写者 by design）。
 //! 例外：watch 长轮询按轮次取锁（每轮 lock→poll→drop→sleep），绝不持锁跨 sleep。
 //! store 错误经 ApiError 的 IntoResponse 自动输出 {"error": code}。
 use std::collections::HashMap;
@@ -61,6 +61,15 @@ pub async fn create_group(
 ) -> ApiResult<Json<Value>> {
     let db = state.db.lock().await;
     let g = crate::store::groups::create_group(&db, &req.name, &*state.clock)?;
+    // 埋点失败语义（P1-5 定案）：主操作成功而审计写失败 → 整体 500（宁过报不漏报）。
+    crate::store::audit::record(
+        &db,
+        &*state.clock,
+        &g.id,
+        None,
+        crate::store::audit::action::GROUP_CREATE,
+        json!({"name": req.name}),
+    )?;
     Ok(Json(json!({ "group_id": g.id, "invite_token": g.invite_token })))
 }
 
@@ -76,6 +85,14 @@ pub async fn join(
         &req.kind,
         &*state.clock,
     )?;
+    crate::store::audit::record(
+        &db,
+        &*state.clock,
+        &m.group_id,
+        Some(m.id),
+        crate::store::audit::action::JOIN,
+        json!({"name": req.name, "kind": req.kind}),
+    )?;
     Ok(Json(json!({ "member_id": m.id, "secret": secret, "group_id": m.group_id })))
 }
 
@@ -84,6 +101,8 @@ pub async fn post_message(
     ctx: MemberCtx,
     Json(req): Json<MsgReq>,
 ) -> ApiResult<Json<Value>> {
+    // 红线（INV08）：审计只记 body 字节数，正文一字不进 audit 表——先取 size 再 move body。
+    let size = req.body.len() as i64;
     let db = state.db.lock().await;
     let m = crate::store::messages::send(
         &db,
@@ -92,6 +111,14 @@ pub async fn post_message(
         req.level,
         req.body,
         &*state.clock,
+    )?;
+    crate::store::audit::record(
+        &db,
+        &*state.clock,
+        &m.group_id,
+        Some(ctx.member_id),
+        crate::store::audit::action::SEND,
+        json!({"msg_id": m.id, "to": m.to_member_id, "level": m.level, "size": size}),
     )?;
     Ok(Json(json!({ "message_id": m.id })))
 }
@@ -119,6 +146,15 @@ pub async fn post_ack(
 ) -> ApiResult<Json<Value>> {
     let db = state.db.lock().await;
     crate::store::messages::ack_one(&db, &ctx.gid, ctx.member_id, req.message_id, &*state.clock)?;
+    // mode 现只有 "one"（单条 ack 端点）；"all" 为批量 ack 预留值（当前无端点，见 DECISIONS）。
+    crate::store::audit::record(
+        &db,
+        &*state.clock,
+        &ctx.gid,
+        Some(ctx.member_id),
+        crate::store::audit::action::ACK,
+        json!({"msg_ids": [req.message_id], "mode": "one"}),
+    )?;
     Ok(Json(json!({})))
 }
 
@@ -130,6 +166,15 @@ pub async fn lease_acquire(
     let ttl = req.ttl_ms.unwrap_or(crate::store::leases::DEFAULT_LEASE_TTL_MS);
     let db = state.db.lock().await;
     let l = crate::store::leases::acquire(&db, &ctx.gid, ctx.member_id, &req.holder_id, ttl, &*state.clock)?;
+    // 409 被拒不审计：失败路径经 `?` 直接返回，动作痕只留给真正发生过的操作。
+    crate::store::audit::record(
+        &db,
+        &*state.clock,
+        &ctx.gid,
+        Some(ctx.member_id),
+        crate::store::audit::action::LEASE_ACQUIRE,
+        json!({"holder_id": req.holder_id}),
+    )?;
     Ok(Json(json!({ "expires_at": l.expires_at })))
 }
 
@@ -140,6 +185,14 @@ pub async fn lease_release(
 ) -> ApiResult<Json<Value>> {
     let db = state.db.lock().await;
     crate::store::leases::release(&db, &ctx.gid, ctx.member_id, &req.holder_id, &*state.clock)?;
+    crate::store::audit::record(
+        &db,
+        &*state.clock,
+        &ctx.gid,
+        Some(ctx.member_id),
+        crate::store::audit::action::LEASE_RELEASE,
+        json!({"holder_id": req.holder_id}),
+    )?;
     Ok(Json(json!({})))
 }
 
@@ -227,4 +280,57 @@ pub async fn status(
         }));
     }
     Ok(Json(json!({ "group_id": ctx.gid, "members": arr, "awaiting_reply": awaiting })))
+}
+
+/// GET /v1/audit（P1-5）：管理查询端点，**不走 MemberCtx**——admin 是独立鉴权路径。
+/// 凭据 = settings 键 `admin_token`（本任务新增键；未配置→503 admin_not_configured）。
+/// Bearer token 常数时间比对（复用 store::members::constant_time_eq 手法）→ 401 admin_unauthorized。
+/// 读取成功本身追加一行 audit_read（gid 特例记 "*"，见 DECISIONS），**在响应数据读取之后写入**：
+/// 首次查询的返回里不含自己的 audit_read 行。
+pub async fn audit_list(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    // 参数校验先于取锁/鉴权（400 与 401/503 各自独立可测）。
+    let limit = match q.get("limit") {
+        None => 50,
+        Some(raw) => {
+            let v: i64 = raw
+                .parse()
+                .map_err(|_| ApiError::BadRequest)?;
+            if v < 1 {
+                return Err(ApiError::BadRequest);
+            }
+            v.min(crate::store::audit::MAX_LIMIT)
+        }
+    };
+    let before_id = match q.get("before_id") {
+        None => None,
+        Some(raw) => Some(raw.parse::<i64>().map_err(|_| ApiError::BadRequest)?),
+    };
+    let gid = q.get("gid").map(String::as_str);
+
+    let db = state.db.lock().await;
+    let stored =
+        crate::store::setting_str(&db, "admin_token").ok_or(ApiError::AdminNotConfigured)?;
+    let bearer = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("");
+    if !crate::store::members::constant_time_eq(&stored, bearer) {
+        return Err(ApiError::AdminUnauthorized);
+    }
+    let entries = crate::store::audit::list(&db, gid, limit, before_id)?;
+    // 读后写入（钉死语义）：全组查询 gid=None → 审计行记 "*"（audit.gid NOT NULL 特例约定）。
+    crate::store::audit::record(
+        &db,
+        &*state.clock,
+        gid.unwrap_or("*"),
+        None,
+        crate::store::audit::action::AUDIT_READ,
+        json!({"limit": limit}),
+    )?;
+    Ok(Json(json!({ "entries": entries })))
 }

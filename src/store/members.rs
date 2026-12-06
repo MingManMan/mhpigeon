@@ -25,7 +25,8 @@ fn sha256_hex(s: &str) -> String {
 }
 
 /// 常数时间比较：长度差也参与累积，逐字节 XOR 后 OR 累积，最后判 0（不短路）。
-fn constant_time_eq(a: &str, b: &str) -> bool {
+/// P1-5 起 pub(crate)：admin token 比对（http/routes::audit_list）复用同一手法。
+pub(crate) fn constant_time_eq(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     let mut diff = a.len() ^ b.len();
     for i in 0..a.len().max(b.len()) {

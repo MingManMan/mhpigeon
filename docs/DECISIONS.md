@@ -20,3 +20,9 @@
 - 2026-12-06 | status 契约增字段 | 每成员对象 +last_seen(i64|null)/watching(bool)/watch_holder(str|null)；held_by 按成员 N+1 查询（成员数十级 by design 不 JOIN），复用同一次 db.lock() | P1-3
 - 2026-12-06 | 广播 block 全局闭环语义 | level=2 广播消息（to NULL）任何成员 ack 即发方挂账与全员欠账同时关闭——单一事实源=messages.acked_at 消息级全局字段（承 2026-12-06 "ack_one 可见性含广播" 决策），非按人记账；INV07 守护测试 inv07_broadcast_block_closes_on_any_ack | P1-4
 - 2026-12-06 | status 契约增 INV07 字段 | 顶层 +awaiting_reply([{msg_id,to:id|null}]，请求者发出未闭环)；每成员对象 +pending_blocks([message_id]，该成员作为接收者未闭环，显式排除自发)；两查询 WHERE 的可见性谓词与 INV02 三谓词逐字同源（第四/五处），pending_blocks 按成员 N+1 复用同一次 db.lock() | P1-4
+- 2026-12-06 | admin_token 存 settings 表（键值对，非新表/env） | 与既有 3 配置键同构，运维 UPDATE 一行即换 token、无需重启；未配置=功能未开→503 admin_not_configured（新变体），Bearer 不符→401 admin_unauthorized（不复用 member_secret_invalid，admin/member 两鉴权域错误码分开）；比对复用 store::members::constant_time_eq（改 pub(crate)，不加 subtle 依赖） | P1-5
+- 2026-12-06 | audit_read 事件 gid 记 `"*"` | audit.gid NOT NULL，全组查询（gid=None）无归属组——`"*"`=哨兵值表"跨组读取"；按组查询则记该 gid | P1-5
+- 2026-12-06 | audit_read 读后写入 | list() 取数完成后才 record 本次读取 → 首次查询的响应里不含自己的 audit_read 行（entries[0] 是上一个业务动作）；场景测试钉死此语义 | P1-5
+- 2026-12-06 | 埋点失败=整体 500 | 主操作成功但审计写失败经 `?` 上抛 500：宁过报不漏报；单库同 sqlite 文件，主操作能成审计基本也能成 | P1-5
+- 2026-12-06 | poll/watch 不审计；lease 409 被拒不审计 | 高频轮询审计=噪音淹没信号；被拒操作没有发生动作，不留痕（动作痕语义="真发生过的事"）| P1-5
+- 2026-12-06 | ack detail mode 现只有 "one" | 单条 ack 端点唯一写路径；"all" 为批量回执预留值（当前无端点产生）| P1-5

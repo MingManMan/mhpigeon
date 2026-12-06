@@ -5,6 +5,8 @@ use serde_json::Value;
 pub struct TestApp {
     pub url: String,
     pub clock: Arc<MockClock>,
+    /// P1-5：直连 DB 句柄，测试预置 settings（admin_token）等旁路写入用。
+    pub db: Arc<tokio::sync::Mutex<rusqlite::Connection>>,
     agent: ureq::Agent,
     _db: tempfile::TempDir,
 }
@@ -14,6 +16,7 @@ impl TestApp {
         let conn = db::open(&_db.path().join("db.sqlite")).unwrap();
         let clock = Arc::new(MockClock::new(1_000_000));
         let state = Arc::new(AppState::new(conn, clock.clone()));
+        let db = state.db.clone();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         // axum 0.8 的 serve::Listener 只给 tokio 版实现：转 nonblocking + from_std。
@@ -26,7 +29,35 @@ impl TestApp {
                 axum::serve(listener, app).await.unwrap();
             });
         });
-        Self { url, clock, agent: ureq::Agent::new(), _db }
+        Self { url, clock, db, agent: ureq::Agent::new(), _db }
+    }
+    /// P1-5：预置 admin_token（旁路 HTTP，直接 INSERT OR REPLACE settings）。
+    /// 非 async 测试线程用 blocking_lock 无碍（无运行中的 runtime 上下文）。
+    pub fn set_admin_token(&self, token: &str) {
+        let c = self.db.blocking_lock();
+        c.execute(
+            "INSERT OR REPLACE INTO settings(key, value) VALUES('admin_token', ?1)",
+            [token],
+        )
+        .unwrap();
+    }
+    /// GET 带/不带 `Authorization: Bearer` 头（admin 端点专用）。
+    pub fn req_bearer(&self, path: &str, bearer: Option<&str>) -> (u16, Value) {
+        let u = format!("{}{}", self.url, path);
+        let mut r = self.agent.get(&u);
+        if let Some(t) = bearer {
+            r = r.set("Authorization", &format!("Bearer {t}"));
+        }
+        match r.call() {
+            Ok(o) => { let s = o.status(); (s, o.into_json().unwrap_or(Value::Null)) }
+            Err(e) => {
+                let (s, resp) = match e {
+                    ureq::Error::Status(code, r) => (code, Some(r)),
+                    ureq::Error::Transport(_) => (599u16, None),
+                };
+                (s, resp.and_then(|r| r.into_json().ok()).unwrap_or(Value::Null))
+            }
+        }
     }
     /// 返回 (status, JSON体或Null)。auth=Some((member_id, secret)) 时带鉴权头。
     pub fn req(&self, m: &str, path: &str, body: Option<Value>,
