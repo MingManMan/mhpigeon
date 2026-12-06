@@ -59,11 +59,15 @@ pub fn send(
     body: String,
     clock: &dyn Clock,
 ) -> ApiResult<Message> {
-    let max_bytes = crate::store::setting_i64(conn, "message_max_bytes");
+    // 限额每次从 settings 表读（P1-7 动态化：PATCH 即生效，无需重启）；
+    // 缺键回退出厂默认（终审 Minor⑪），回退值单一来源 = store::DEFAULT_* const。
+    let max_bytes =
+        crate::store::setting_i64(conn, "message_max_bytes", crate::store::DEFAULT_MESSAGE_MAX_BYTES);
     if body.len() as i64 > max_bytes {
         return Err(ApiError::MessageTooLarge);
     }
-    let limit = crate::store::setting_i64(conn, "rate_limit_per_min");
+    let limit =
+        crate::store::setting_i64(conn, "rate_limit_per_min", crate::store::DEFAULT_RATE_LIMIT_PER_MIN);
     let now = clock.now_ms() as i64;
     let since = now - 60_000;
     let recent: i64 = conn.query_row(
@@ -165,6 +169,47 @@ pub fn unread_count(
     )
 }
 
+/// INV07 发方视角：我发出的、level=2、尚未回执（acked_at 全局单点）的消息。
+/// 广播(to NULL)也在内，to=None。"与我相关"谓词取 INV02 三谓词的自发支 `from_member_id = ?m`
+/// （列名/形制与三谓词逐字同源，第四处）。无 acked_at 之外的时间条件；ORDER BY id 确定性。
+pub fn blocks_awaited_as_sender(
+    conn: &rusqlite::Connection,
+    gid: &str,
+    member_id: i64,
+) -> ApiResult<Vec<(i64, Option<i64>)>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, to_member_id FROM messages \
+         WHERE group_id = ?1 AND level = 2 AND acked_at IS NULL \
+           AND from_member_id = ?2 \
+         ORDER BY id ASC",
+    )?;
+    let rows: Vec<(i64, Option<i64>)> = stmt
+        .query_map(rusqlite::params![gid, member_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
+/// INV07 收方视角：发给我（含广播）、level=2、未闭环、且不是我自发的。
+/// 可见性复刻 INV02 谓词逐字原形（第五处），外加 `from_member_id != ?2` 显式排除自发
+/// （防自己给自己造的 block 挂账）。无 acked_at 之外的时间条件；ORDER BY id 确定性。
+pub fn blocks_pending_as_receiver(
+    conn: &rusqlite::Connection,
+    gid: &str,
+    member_id: i64,
+) -> ApiResult<Vec<i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT id FROM messages \
+         WHERE group_id = ?1 AND level = 2 AND acked_at IS NULL \
+           AND (to_member_id IS NULL OR to_member_id = ?2 OR from_member_id = ?2) \
+           AND from_member_id != ?2 \
+         ORDER BY id ASC",
+    )?;
+    let rows: Vec<i64> = stmt
+        .query_map(rusqlite::params![gid, member_id], |r| r.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,6 +305,59 @@ mod tests {
         send(&c, a, None, 0, "m".into(), &ck).unwrap();
     }
     #[test]
+    fn settings_seed_defaults_or_fallback() {
+        // 限额生效值两条路都对（终审 Minor⑪ 钉死为行为）：
+        // ①seed 路——fresh 库两键由 001_init.sql 灌入 60/65536；②回退路——删键模拟
+        // settings 缺键，send 仍须按出厂默认生效（而不是 0 一律拒收）。
+        let (c, _gid, inv, ck) = setup();
+        let a = member(&c, &inv, "a", &ck);
+        let mut st = c
+            .prepare(
+                "SELECT key, value FROM settings \
+                 WHERE key IN ('rate_limit_per_min','message_max_bytes') ORDER BY key",
+            )
+            .unwrap();
+        let rows: Vec<(String, String)> = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                ("message_max_bytes".to_string(), "65536".to_string()),
+                ("rate_limit_per_min".to_string(), "60".to_string()),
+            ],
+            "001 seed 值必须是 60/65536"
+        );
+        // seed 路生效：小 body、窗内远未到 60 条 → 放行
+        send(&c, a, None, 0, "x".into(), &ck).unwrap();
+        // 回退路生效：删两键后 send 仍须按出厂默认放行（现状缺键→0 → 必红）
+        c.execute(
+            "DELETE FROM settings WHERE key IN ('rate_limit_per_min','message_max_bytes')",
+            [],
+        )
+        .unwrap();
+        send(&c, a, None, 0, "y".into(), &ck)
+            .expect("缺键必须回退出厂默认 60/65536，而不是 0 一律拒收");
+    }
+
+    #[test]
+    fn send_uses_tuned_limit() {
+        // 限额动态读取：UPDATE settings rate=3 后同窗第 4 条 Err(RateLimited)、第 3 条 Ok。
+        // MockClock 冻结=窗口永在当下；setup 不发信，窗内计数=仅本循环（61 条基线教训）。
+        let (c, _gid, inv, ck) = setup();
+        let a = member(&c, &inv, "a", &ck);
+        c.execute("UPDATE settings SET value='3' WHERE key='rate_limit_per_min'", []).unwrap();
+        for i in 1..=3 {
+            send(&c, a, None, 0, format!("m{i}"), &ck)
+                .unwrap_or_else(|e| panic!("第 {i} 条应 Ok，实际 Err({e:?})"));
+        }
+        let e = send(&c, a, None, 0, "m4".into(), &ck).unwrap_err();
+        assert_eq!(e.code(), "rate_limited", "第 4 条必 RateLimited（settings 改 3 即生效）");
+    }
+
+    #[test]
     fn level_passthrough_and_ack_one_sets_acked_at() {
         let (c, gid, inv, ck) = setup();
         let a = member(&c, &inv, "a", &ck);
@@ -283,5 +381,45 @@ mod tests {
         assert_eq!(unread_count(&c, &gid, b).unwrap(), 1);
         ack_one(&c, &gid, b, m.id, &ck).unwrap();
         assert_eq!(unread_count(&c, &gid, b).unwrap(), 0);
+    }
+    #[test]
+    fn inv07_block_chain_closes_on_ack() {
+        let (c, gid, inv, ck) = setup();
+        let a = member(&c, &inv, "a", &ck);
+        let b = member(&c, &inv, "b", &ck);
+        let m = send(&c, a, Some(b), 2, "block".into(), &ck).unwrap();
+        assert_eq!(blocks_awaited_as_sender(&c, &gid, a).unwrap(), vec![(m.id, Some(b))]);
+        assert_eq!(blocks_pending_as_receiver(&c, &gid, b).unwrap(), vec![m.id]);
+        assert!(blocks_pending_as_receiver(&c, &gid, a).unwrap().is_empty(), "自发 block 不得给自己挂账");
+        assert!(blocks_awaited_as_sender(&c, &gid, b).unwrap().is_empty(), "b 没发过消息");
+        ack_one(&c, &gid, b, m.id, &ck).unwrap();
+        assert!(blocks_awaited_as_sender(&c, &gid, a).unwrap().is_empty(), "ack 后发方挂账清空");
+        assert!(blocks_pending_as_receiver(&c, &gid, b).unwrap().is_empty(), "ack 后收方欠账清空");
+        assert!(blocks_pending_as_receiver(&c, &gid, a).unwrap().is_empty());
+    }
+    #[test]
+    fn inv07_broadcast_block_closes_on_any_ack() {
+        let (c, gid, inv, ck) = setup();
+        let a = member(&c, &inv, "a", &ck);
+        let b = member(&c, &inv, "b", &ck);
+        let e = member(&c, &inv, "c", &ck);
+        let m = send(&c, a, None, 2, "bcast block".into(), &ck).unwrap();
+        assert_eq!(blocks_awaited_as_sender(&c, &gid, a).unwrap(), vec![(m.id, None)]);
+        assert_eq!(blocks_pending_as_receiver(&c, &gid, b).unwrap(), vec![m.id]);
+        // 另一成员 c ack → acked_at 全局单点闭环，发方挂账与 b 的欠账同时消失
+        ack_one(&c, &gid, e, m.id, &ck).unwrap();
+        assert!(blocks_awaited_as_sender(&c, &gid, a).unwrap().is_empty(), "广播 block 任何人 ack 即闭环");
+        assert!(blocks_pending_as_receiver(&c, &gid, b).unwrap().is_empty());
+    }
+    #[test]
+    fn inv07_normal_level_never_blocks() {
+        let (c, gid, inv, ck) = setup();
+        let a = member(&c, &inv, "a", &ck);
+        let b = member(&c, &inv, "b", &ck);
+        send(&c, a, Some(b), 1, "normal dm".into(), &ck).unwrap();
+        send(&c, a, None, 1, "normal bcast".into(), &ck).unwrap();
+        send(&c, a, None, 0, "default level".into(), &ck).unwrap();
+        assert!(blocks_awaited_as_sender(&c, &gid, a).unwrap().is_empty(), "level!=2 永不入发方挂账");
+        assert!(blocks_pending_as_receiver(&c, &gid, b).unwrap().is_empty(), "level!=2 永不入收方欠账");
     }
 }

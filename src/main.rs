@@ -1,4 +1,5 @@
 use clap::{Parser, Subcommand};
+use mhpigeon::cli::PostCmd;
 
 #[derive(Parser)]
 #[command(name = "mhpigeon", version)]
@@ -22,6 +23,11 @@ enum Cmd {
         db: std::path::PathBuf,
         #[arg(long)]
         json: bool,
+    },
+    /// 发信与本地镜像（给不会写 HTTP 的 agent/脚本的入口）
+    Post {
+        #[command(subcommand)]
+        sub: PostCmd,
     },
 }
 
@@ -60,6 +66,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             if !report.all_pass() {
                 std::process::exit(1);
+            }
+        }
+        Cmd::Post { sub } => {
+            let code = match sub {
+                PostCmd::Send { url, group, member, secret, body, to, level } => {
+                    mhpigeon::cli::cmd_send(&url, &group, member, &secret, &body, to, level)
+                }
+                PostCmd::RecordFailure { group, member, to, level, body } => {
+                    mhpigeon::cli::cmd_record_failure(&group, member, &to, level, &body)
+                }
+            };
+            if code != 0 {
+                std::process::exit(code);
             }
         }
     }

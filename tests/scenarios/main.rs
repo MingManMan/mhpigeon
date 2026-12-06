@@ -1,3 +1,8 @@
 #[path = "../common/mod.rs"]
 mod common;
+mod p1_audit;
+mod p1_block;
+mod p1_locks;
+mod p1_settings;
+mod p1_watch;
 mod two_member_chat;

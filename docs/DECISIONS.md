@@ -13,3 +13,27 @@
 - 2026-12-06 | HTTP 形态定稿 | POST 创建/入群返 200（非 201）、healthz=Json("ok")、acks={} | 计划钉死原话偏离，REST 简化取向，客户端从简；以 README API 表为准
 - 2026-12-06 | `?ack` 仅认 true/false 其余 400 bad_request（新增通用码） | 终审 Important⑤：静默消费位点危险；P1 通用参数错误复用 bad_request | 终审后修复
 - 2026-12-06 | doctor 只读化 | open_with_flags(READ_ONLY)+缺库 fail 短路，承诺零写入(INV04)；垃圾库报告改为逐项 4 失败（sqlite 惰性读头，detail 更全） | 终审 Important①：假阳性修复
+- 2026-12-06 | 迁移事务化 | 一迁移=一事务（unchecked_transaction+execute_batch，半途失败 drop 自动 ROLLBACK 零残留）| 触发=002 前终审 Minor②要求；路线=rusqlite 0.32 unchecked_transaction，失败上抛（P1-1）
+- 2026-12-06 | 热备条件裁定 | `ver < SCHEMA_VERSION ∧ tables>0` 即备份（含 ver=0 陌生库）——保护对象是一切待升级既有库，与版本号无关；任务书 `0 <` 为控制者笔误已纠正 | P1-1 偏离①裁决
+- 2026-12-06 | join 即心跳 | join 的 INSERT 同写 last_seen_at=now（入群即声明在线）；返回结构体 last_seen_at 字段仍 None（既有 store 单测不受影响）| P1-3 红测试 status_shows_watching_and_last_seen 断言语义，控制者批准，store 最小改动一行
+- 2026-12-06 | watch 长轮询语义 | 进 loop 前取 watch 租约 TTL=max(5s,2×timeout)，每轮 poll 后自续租（同 holder 恒 Ok；持有者断→TTL 过期→他人接管，INV05 HTTP 面）；等待预算用 std::time::Instant 墙钟 deadline 仅作循环退出条件，非业务时间源（业务时间 lease/last_seen 全走注入 Clock）；锁纪律=每轮 lock→poll→drop→sleep，绝不持锁跨 sleep | P1-3 任务书钉死
+- 2026-12-06 | status 契约增字段 | 每成员对象 +last_seen(i64|null)/watching(bool)/watch_holder(str|null)；held_by 按成员 N+1 查询（成员数十级 by design 不 JOIN），复用同一次 db.lock() | P1-3
+- 2026-12-06 | 广播 block 全局闭环语义 | level=2 广播消息（to NULL）任何成员 ack 即发方挂账与全员欠账同时关闭——单一事实源=messages.acked_at 消息级全局字段（承 2026-12-06 "ack_one 可见性含广播" 决策），非按人记账；INV07 守护测试 inv07_broadcast_block_closes_on_any_ack | P1-4
+- 2026-12-06 | status 契约增 INV07 字段 | 顶层 +awaiting_reply([{msg_id,to:id|null}]，请求者发出未闭环)；每成员对象 +pending_blocks([message_id]，该成员作为接收者未闭环，显式排除自发)；两查询 WHERE 的可见性谓词与 INV02 三谓词逐字同源（第四/五处），pending_blocks 按成员 N+1 复用同一次 db.lock() | P1-4
+- 2026-12-06 | admin_token 存 settings 表（键值对，非新表/env） | 与既有 3 配置键同构，运维 UPDATE 一行即换 token、无需重启；未配置=功能未开→503 admin_not_configured（新变体），Bearer 不符→401 admin_unauthorized（不复用 member_secret_invalid，admin/member 两鉴权域错误码分开）；比对复用 store::members::constant_time_eq（改 pub(crate)，不加 subtle 依赖） | P1-5
+- 2026-12-06 | audit_read 事件 gid 记 `"*"` | audit.gid NOT NULL，全组查询（gid=None）无归属组——`"*"`=哨兵值表"跨组读取"；按组查询则记该 gid | P1-5
+- 2026-12-06 | audit_read 读后写入 | list() 取数完成后才 record 本次读取 → 首次查询的响应里不含自己的 audit_read 行（entries[0] 是上一个业务动作）；场景测试钉死此语义 | P1-5
+- 2026-12-06 | 埋点失败=整体 500 | 主操作成功但审计写失败经 `?` 上抛 500：宁过报不漏报；单库同 sqlite 文件，主操作能成审计基本也能成 | P1-5
+- 2026-12-06 | poll/watch 不审计；lease 409 被拒不审计 | 高频轮询审计=噪音淹没信号；被拒操作没有发生动作，不留痕（动作痕语义="真发生过的事"）| P1-5
+- 2026-12-06 | ack detail mode 现只有 "one" | 单条 ack 端点唯一写路径；"all" 为批量回执预留值（当前无端点产生）| P1-5
+- 2026-12-06 | /locks 路由名 ↔ resources 表 | 对外语义=锁位/授权槽（"抢位/放位"动线），表名=resources（账本实体）——同一事物的两个视角；路由挂 MemberCtx 组域（/v1/groups/{gid}/locks*），非登记人连查询释放语义都拿不到（403/404 分离见 INV06）。出参 Resource 键名沿用表义列名（member_id 非 owner_id）；表无登记时刻列故响应无 registered_at（store register 的 clock 参数暂留未用，与 leases 签名对称、预留加列扩展）| P1-6
+- 2026-12-06 | resource_register 审计 detail 含 value | value=资源标识符（设备名/钥匙编号），非消息正文——"detail 永不含消息正文"红线不禁止业务键；记 {id,type,value} 供事后追责"当时谁占了哪台设备"；release 只记 {id}（行内已可回溯）；被拒 409/403/404 不留痕（承 P1-5 "被拒不审计"律）| P1-6
+- 2026-12-06 | MemberCtx Path 提取改命名字段结构体 | 原 Path::<String> 仅单参数路由可提，双参数路由（/locks/{id}/release）会拒绝；改内嵌 `struct GidPath{gid}`（serde 忽略未知键）→ 全部组域路由通用；handler 取路径 id 用 String+手工 parse（非数字→400 bad_request 走 ApiError，不用 Path<i64> 默认 rejection 422 旁路错误契约）| P1-6
+- 2026-12-06 | 限额动态化=全局限额语义 | settings 表无 gid 列（本迭代不加迁移），rate_limit_per_min/message_max_bytes 全群共用；PATCH 走 /v1/groups/{gid}/settings 路由仅为 MemberCtx 鉴权上下文+审计定位，per-group 拆分留 P2 | P1-7 任务书定案
+- 2026-12-06 | 限额改动人权限=P1 任何成员可改 | setting_change 全量审计留痕（每改一键一行含 old/new）即控；收紧到 admin/owner 留 P2 | P1-7 任务书定案
+- 2026-12-06 | 限额缺键回退=出厂默认（终审 Minor⑪ 钉死为行为） | setting_i64 签名改为 (conn,key,default)，缺键/不可解析回退传入默认而非 0（0=限额服务自杀式全拒）；默认值单一来源=Rust const store::DEFAULT_RATE_LIMIT_PER_MIN=60 / DEFAULT_MESSAGE_MAX_BYTES=65536，001_init.sql 的 seed 行保留（seed 路与回退路两条都测），守卫测试 settings_seed_matches_rust_defaults 钉死 seed 与 const 一致、漂移即红，除此二处禁第三处手写 | P1-7
+- 2026-12-06 | ureq 转正依赖 | post 子命令需 HTTP 客户端直连服务器，复用既有 ureq 2.x（json feature，原 dev-dependencies）零新增 crate；从 dev 移入 dependencies，集成测试同用一份 | P1-8 红线5
+- 2026-12-06 | 镜像=便利品非事实源 | post send 成功追加一行 ./.mhpigeon/mirror-<gid>.md（O_APPEND create，无 flock——P1 单进程假设）；镜像写失败仅 stderr `mirror-write-failed:` 警告不改 exit 0（消息已进服务器账本）；发送任何失败（传输/非2xx/401）零写入，stderr 打可整行复制的 record-failure 补录命令（body '\''-转义）。镜像 ts=响应 created_at，现状 post_message 响应仅 message_id 无 created_at（读码为准）→实际走客户端 SystemClock.now_ms 兜底，服务器未来回传 created_at 同段代码自动升级（红线3：时间走 Clock）| P1-8
+- 2026-12-06 | audit 查询端点终形态=控制者任务书设计：`GET /v1/audit`（admin Bearer，非计划初稿的成员鉴权群内路径）、响应键 `entries`、游标 `before_id`、检查名 `leases_live`（非 leases_live_count）——终审 Important-3 补账，以交付形态为准 | P1-5 定案
+- 2026-12-06 | 422 旁路记账：axum Json 体反序列化失败回 422 {"detail"} 非 ApiError 契约，波及全端点字段级缺失；P2 统一 custom rejection 收编，本期不改（现状测试已钉死） | 终审 Important-5 → BACKLOG
+- 2026-12-06 | INV05 加固：租约同 holder 续租须同群（UPSERT WHERE 加 `AND leases.gid=excluded.gid`），堵同 member 跨群静默改写活跃租约的串扰口 | 终审 Important-4，fix 见 inv05_same_holder_cross_group_no_clobber

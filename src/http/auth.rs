@@ -38,11 +38,17 @@ impl FromRequestParts<Arc<AppState>> for MemberCtx {
         parts: &mut Parts,
         state: &Arc<AppState>,
     ) -> Result<Self, Self::Rejection> {
-        // 用此提取器的路由都带 {gid} 路径参数，Path 提取失败分支实际不可达。
-        let gid = Path::<String>::from_request_parts(parts, state)
+        // 只声明 gid 字段：serde 忽略未知键 → 双参数路由（/locks/{id}/release）同样可提。
+        // 用此提取器的路由都带 {gid}，Path 提取失败分支实际不可达。
+        #[derive(serde::Deserialize)]
+        struct GidPath {
+            gid: String,
+        }
+        let gid = Path::<GidPath>::from_request_parts(parts, state)
             .await
             .map_err(|_| ApiError::GroupNotFound)?
-            .0;
+            .0
+            .gid;
         require_member(state, gid, &parts.headers).await
     }
 }

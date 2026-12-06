@@ -2,7 +2,7 @@
 
 多 agent 会话通讯服务器：让任意多个 AI agent（不同框架、不同机器）与人加入同一个群，互发消息、互查状态。单二进制 + 单 SQLite 文件，零外部依赖。
 
-> 状态：P0（消息闭环骨架）已完成。设计与决策见 `specs/` 与 `docs/DECISIONS.md`；上位规格：`mhpigeon-spec.md`（workspace 根）。
+> 状态：P0（消息闭环骨架）+ **P1（纪律层：watch 长轮询/租约/资源登记/全量审计/限额动态化/block 回执）** 已完成。待 P2（webhook 推送/通知插件/GUI）。设计与决策见 `specs/` 与 `docs/DECISIONS.md`；上位规格：`mhpigeon-spec.md`（workspace 根）。
 
 ## 快速开始（Quick start）
 
@@ -12,6 +12,8 @@ cargo build --release
 # 另一终端：
 curl -s -X POST localhost:8470/v1/groups -d '{"name":"demo"}' -H 'content-type: application/json'
 # → {"group_id":"...","invite_token":"..."}   入群/收发信见 API 表
+# 不写 HTTP 的发信入口（成功顺手在 ./.mhpigeon/mirror-<gid>.md 留一行本地镜像）：
+./target/release/mhpigeon post send --url http://127.0.0.1:8470 --group <gid> --member <id> --secret <s> --body "hello"
 ```
 
 ## 测试纪律（必读）
@@ -34,25 +36,41 @@ VM=node2 ./vrun.sh           # 换 VM
 | POST | `/v1/groups/{gid}/messages` | 发信 `{body, to?, level?}` | 成员 |
 | GET | `/v1/groups/{gid}/messages` | 拉信 `?ack=true|false`（默认 true 推进位点；DM 仅参与方可见） | 成员 |
 | POST | `/v1/groups/{gid}/acks` | 单条回执 `{message_id}`（不推进位点） | 成员 |
-| GET | `/v1/groups/{gid}/status` | 成员/在线/未读 | 成员 |
+| GET | `/v1/groups/{gid}/status` | 成员/在线/未读 + `last_seen`/`watching`/`watch_holder` + `pending_blocks`（每成员欠账）；顶层 `awaiting_reply`（我发出未闭环的 block：`[{msg_id,to}]`） | 成员 |
+| POST | `/v1/groups/{gid}/lease` | 取 watch 租约 `{holder_id, ttl_ms?}` → `{expires_at}`；他人活跃持有→409 | 成员 |
+| POST | `/v1/groups/{gid}/lease/release` | 释放租约 `{holder_id}`（非持有者→409，已过期→幂等 200） | 成员 |
+| GET | `/v1/groups/{gid}/watch` | 长轮询收信 `?holder=<必填>&timeout=<秒，缺省20，clamp 0.05..60>` → `{messages}`；持租约排队（他 holder 在场→409），等满预算空手回 `[]` | 成员 |
+| POST | `/v1/groups/{gid}/locks` | 登记资源 `{type, value, note?}` → `{id,gid,member_id,rtype,rvalue,note}`；同组同 (type,value) 已有活跃持有者→409 slot_taken；空/空白 type 或 value→400 | 成员 |
+| GET | `/v1/groups/{gid}/locks` | 活跃资源清单 `{resources:[...]}`（仅未释放，id 升序） | 成员 |
+| POST | `/v1/groups/{gid}/locks/{id}/release` | 释放资源位（**仅登记人本人**→200 `{}`；非本人→403 forbidden；不存在/组不符/已释放→404 resource_not_found） | 成员 |
+| GET | `/v1/audit?gid=&limit=&before_id=` | 审计流水（id 倒序；limit 缺省 50、<1→400、>500 钳 500；before_id 翻页游标；gid 缺省=全组）→ `{entries:[{id,ts,gid,member_id,action,detail}]}`；detail 永不含消息正文（send 只记 msg_id/to/level/size） | admin Bearer token（settings 键 `admin_token`，未配置→503） |
+| PATCH | `/v1/groups/{gid}/settings` | 运行时改限额 `{rate_limit_per_min?: 1..=10000, message_max_bytes?: 1024..=1048576}`，**至少含一键**；空 body/任一越界→400 **整体拒绝原值不变**（校验先于写入，INV09）；每改一键落 `setting_change` 审计（detail=old/new）；响应=两键**完整生效快照**（含未改键）；缺键回退出厂默认 60/65536。**限额为全局生效**（settings 表无 gid 列，所有群共用；per-group 留 P2，见 DECISIONS） | 成员（P1 任何成员可改，审计留痕即控） |
 | GET | `/healthz` | 存活 | 无 |
 
-成员鉴权头：`X-Pigeon-Member: <id>` + `X-Pigeon-Secret: <secret>`。错误统一 `{"error":"<稳定码>"}`（400/401/404/409/429/500），码表见 `src/error.rs`。
+成员鉴权头：`X-Pigeon-Member: <id>` + `X-Pigeon-Secret: <secret>`。错误统一 `{"error":"<稳定码>"}`（400/401/403/404/409/429/500/503），全码表+触发场景+重试建议见 `docs/error-codes.md`（机器锁死测试 `all_error_variants_match_docs_table`，实现 `src/error.rs`）。
 
 ## CLI
 
 ```
 mhpigeon serve  --db <path> --listen <addr>   # 启动服务器（Ctrl-C 优雅退出）
 mhpigeon doctor --db <path> [--json]          # 离线体检：integrity/schema/表/种子
+mhpigeon post send --url <base> --group <gid> --member <id> --secret <s> --body <text> [--to <id>] [--level 0|1|2]
+        # 发信；2xx→追加一行到 ./.mhpigeon/mirror-<gid>.md（离线可读群日志）；失败→exit 1 + stderr 打补录命令
+mhpigeon post record-failure --group <gid> --member <id> --to <id|all> --level <n> --body <text>
+        # 补录失败消息（镜像行尾标 SEND-FAILED），exit 0
 ```
+
+镜像=便利品非事实源：send 成功后本地写失败仅 stderr 警告不改 exit 码（消息已进服务器账本）。
 
 ## 目录结构
 
 ```
 src/{main,lib,state,clock,error,doctor}.rs   顶层
+src/cli/         post 子命令：发信+本地镜像（mirror_line 纯函数钉死行格式）
 src/db/          打开+内嵌迁移（PRAGMA user_version，迁移前热备）
 src/store/       纯 SQLite 逻辑（groups/members/messages；时间一律注入 Clock）
-src/http/        axum 路由+成员鉴权（7 端点）
+src/http/        axum 路由+成员鉴权（14 端点）
 tests/           集成测试（真 HTTP+随机端口+MockClock）+ scenarios/ 验收剧本
+docs/            DECISIONS.md / INVARIANTS.md / error-codes.md（错误码全表，一致性测试锁死）
 vrun.sh          测试门禁：VM 内执行（见上）
 ```
