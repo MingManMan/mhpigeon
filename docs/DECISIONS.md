@@ -4,3 +4,5 @@
 - 2026-12-06 | 测试执行位置 | 本机可编码编译，一切 cargo test 经 vrun.sh 送 VM | 用户终裁 + spec R7.1
 - 2026-12-06 | schema 版本存储 | spec 的 schema_version 单行表以 PRAGMA user_version 实现 | 少一表、SQLite 惯用法、语义等价（计划 T4）
 - 2026-12-06 | Cargo.toml 加 [lints.cargo] unused_dependencies="allow" | cargo 1.100 新 lint 对骨架期未用依赖报 warn，-D warnings 门禁必挂 | 任务书预授权"按 lint 提示最小修正"；后续真实代码就位后评估移除（任务1 implementer 报告，控制者审查采纳）
+- 2026-12-06 | unread_count 口径 | 可见 ∧ id>位点 ∧ 未个体 ack（acked_at IS NULL）| ack_one（block 回执）不推进位点但要计为已读；与 poll(ack=true) 位点口径共存自洽（任务7 调和，控制者采纳）
+- 2026-12-06 | 错误码增补 | member_not_found(404)/kind_invalid(400)/message_not_found(404) | 实施期发现契约缺口即时定码（T6/T7），api.md 按全集写
