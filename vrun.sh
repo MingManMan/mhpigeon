@@ -5,7 +5,7 @@ VM="${VM:-test}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 VM_SSH="${VM_SSH:-$HERE/scripts/vmsh-lite.sh}"
 IP="$("$VM_SSH" ip "$VM")"
-RSYNC_RSH="$("$VM_SSH" sshopt)"
+RSYNC_RSH="$("$VM_SSH" sshopt 2>/dev/null)" || RSYNC_RSH="ssh -o BatchMode=yes -o ConnectTimeout=8"
 rsync -a --delete -e "$RSYNC_RSH" --exclude .git --exclude target --exclude '*.log' \
   "$HERE/" "lume@$IP:pigeon/"
 # 默认回摘要（tail 40）；--full 回全 target 计数行（复核总量/审计数用）。

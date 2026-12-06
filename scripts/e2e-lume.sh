@@ -55,7 +55,7 @@ rsync_pull() { # rsync_pull <ip:src> <dst>
 }
 free_port() { # free_port <vm> <起始端口> → echo 首个空闲口（8 连探）
   vmrun "$1" <<EOS
-for p in \$(seq $2 $(( $2 + 8 ))); do
+for p in \$(seq $2 $(( $2 + 7 ))); do
   lsof -nP -iTCP:\$p -sTCP:LISTEN 2>/dev/null | grep -q . || { echo \$p; exit 0; }
 done; echo NONE
 EOS
@@ -282,7 +282,7 @@ EOS
 )"
 check_verdict 2 "$OUT2" 1
 
-# ─────────────── 幕3 资源锁跨成员争用恰一胜一败（并发 CLI ×2） ───────────────
+# ─────────────── 幕3 资源锁跨成员争用恰一胜一败（互斥竞速：两 CLI 经中继排队，服务端仍独立逐次校验） ───────────────
 OUT3="$(vmrun node2 <<EOS
 set -u; cd ~/pigeon-e2e; . ./cred.env
 (./mhpigeon lock acquire --url \$U --group \$GID --member \$A_ID --secret \$A_SEC --key printer --value p1 --json > la.json 2>la.err; echo \$? > la.rc) &
@@ -402,7 +402,7 @@ ms=c.execute(\"select count(*) from members\").fetchone()[0]
 print(ms, len(rows), hashlib.sha256(repr(rows).encode()).hexdigest())"')"
 rsync_pull "lume@$TEST_IP:pigeon-e2e/snap.db" "$WORK/snap.db" && \
   rsync_to "$WORK/snap.db" "lume@$NODE2_IP:pigeon-e2e/snap.db" || rec 6 FAIL "snap 跨机 rsync 失败"
-if [ ! -s "$WORK/snap.db" ]; then :; else
+if [ ! -s "$WORK/snap.db" ]; then rec 6 FAIL "snap.db 空=备份未生成，幕6 拒绝空真通过"; else
 OUT6="$(vmrun node2 <<EOS
 set -u; cd ~/pigeon-e2e; . ./cred.env
 RS=\$(./mhpigeon restore --db snap.db --into local.sqlite 2>&1); RRC=\$?

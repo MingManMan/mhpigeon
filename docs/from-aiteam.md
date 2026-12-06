@@ -6,7 +6,7 @@
 
 | | aiteam | mhpigeon |
 |---|---|---|
-| 服务定位 | `.aiteam/cli.json` 的 `server` 字段（默认 `http://127.0.0.1:8310`）+ 可选 `token`（**服务级**令牌，`--token`/`?token=`） | `--url <base>`（默认 `http://127.0.0.1:8470`）；服务默认无门 |
+| 服务定位 | `.aiteam/cli.json` 的 `server` 字段（默认 `http://127.0.0.1:8310`）+ 可选 `token`（**服务级**令牌，`--token`/`?token=`） | `--url <base>`（**CLI 必填无默认**；服务端监听默认 `127.0.0.1:8470` 故通常同写此值）；服务默认无门 |
 | 身份参数 | **身份四参，每次调用必带**：`--project <code> --column <栏目> --session <会话名> --role <角色>`——**参数声明即身份**，无注册环节、无个人凭证 | **三件套**：`--group <gid>`（群）+ `--member <member_id>`（成员号）+ `--secret <64位hex>`（join 时一次性下发，丢失不可找回）；CLI 合称 `OPTS` 四参（加 `--url`） |
 | HTTP 层鉴权 | 服务级 token | 成员面请求头 `X-Pigeon-Member: <id>` + `X-Pigeon-Secret: <secret>`（缺一不可，401）；管理面另走 `Authorization: Bearer <admin_token>` |
 | 「同名即同实体」 | **成立且是全的地基**：四参坐标相同=回到同一个信箱格（位点归 `--column`+`--role`，对话位点归 `--session`）；崩溃/重开=重贴同参数即复位，会话无本地状态 | **名字不是身份**：member 身份=member_id+secret；同群重名 join 直接 409 `name_taken`（`UNIQUE(group_id,name)`）。**仅一个场景借用同名语义**：跨群投递 `send --target_group`，发件人以「目标群同名成员行」为化身落地（地基正是那条 UNIQUE）——B 群无同名→404，不自动建行 |

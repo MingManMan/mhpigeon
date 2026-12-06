@@ -32,7 +32,7 @@ cargo run -- poll --url http://127.0.0.1:8470 --group <gid> --member <id> --secr
 ```
 
 ## 分层地图
-`store/`=纯 SQL（零 axum 知识，签名收 `&Connection`+`&dyn Clock`）→ `http/`=axum 路由+MemberCtx 鉴权提取器（每 handler 恰一次 `db.lock()`）→ `main`=clap。`db::open`=WAL+迁移+迁移前热备（`<stem>.bak-pre1`）；`doctor`=只读体检，承诺零写入。
+`store/`=纯 SQL（零 axum 知识，签名收 `&Connection`+`&dyn Clock`）→ `http/`=axum 路由+MemberCtx 鉴权提取器（每 handler 恰一次 `db.lock()`）→ `main`=clap。`db::open`=WAL+迁移+迁移前热备（`<全文件名>.bak-pre1[.N]`，不覆盖）；`doctor`=只读体检，承诺零写入。
 - `webhook.rs`=outbox worker：1s tokio tick；**两个取锁段**（SELECT due 段 / 回写结果段）之间绝不持锁——中间只跑 `spawn_blocking` 网络投递，绝不持锁跨 sleep；两个锁段也禁与 handler 的锁临界区交叉持锁（单写者锁全局唯一）。settings 校验在 `http/routes.rs` 内联（无独立 store/settings.rs 模块）。
 - GUI=`http/static/index.html` 单文件，`include_str!` 编入二进制（零外联资源，no-store 下发）；DOM id 契约由 `tests/scenarios/p2_static.rs` 的 IDS 数组锁死（37 枚）——**只增不删**，删改 id=契约破坏。
 - `cli/`=CLI 全实现四块：`mod.rs`（post send/record-failure 两件套+镜像行格式——格式由本文件单测逐字钉死，改格式=改契约须记 DECISIONS）、`backup.rs`（checkpoint→copy 快照；restore 内联 doctor 体检不过 exit 1）、`cleanup.rs`（dry-run 默认/`--yes` 真删，INV14；天数缺省读 settings.retention_days）、`client.rs`（join…lock 全客户命令面，共享 `req` helper：HTTP 总超时 35s/connect 3s，非 2xx 打人话错误+hint 表对照 docs/error-codes.md，`--json`=透传 API JSON）。

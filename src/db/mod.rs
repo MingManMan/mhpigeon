@@ -24,7 +24,7 @@ pub fn user_version(conn: &Connection) -> Result<i64> {
 }
 
 /// 迁移前热备：库文件已存在、user_version < SCHEMA_VERSION 且 sqlite_master 中有
-/// 任何表 → 在任何写入之前复制到 `<stem>.bak-pre1`。保护对象=一切待升级的既有库，
+/// 任何表 → 在任何写入之前复制到 `<全文件名>.bak-pre1[.N]`。保护对象=一切待升级的既有库，
 /// **含 ver=0 的陌生库**（终审裁定 15bcdf5/DECISIONS：`0<` 系控制者笔误已纠正）。
 /// 垃圾文件在第一条 PRAGMA 查询即报错上抛（Connection::open 是惰性的）。
 fn hot_backup_if_upgrade_pending(path: &Path) -> Result<()> {

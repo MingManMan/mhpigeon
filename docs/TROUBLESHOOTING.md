@@ -163,7 +163,7 @@ doctor 承诺零写入（READ ONLY 打开，不触发迁移、缺库不建库）
 - **症状**：给 axum 加了形如 `/locks/{id}/release` 与 `/{gid}` 系并存的「双参路由」，handler 用 `Path<String>` 提取，一调就 500。
 - **原因**：axum 0.8 单值 Path 形只适配单参数路由；多参数路由上必须用**只声明所需字段的结构体**提取（serde 忽略未知键）。
 - **处置**：照 routes.rs 现有 `WindowPath{name}` / `LockPath{id}` / `GidPath{gid}` 写法定义内嵌 struct；路径数字 id 用 `String`+手工 parse（非数字→400 bad_request 走 ApiError，**不要** `Path<i64>`——其默认 rejection 422 旁路错误契约）。
-- 出处：AGENTS.md 已知坑区（axum 双参路由条）、docs/DECISIONS.md（MemberCtx Path 提取改命名字段结构体条、routes.rs:946 注释）。
+- 出处：AGENTS.md 已知坑区（axum 双参路由条）、docs/DECISIONS.md（MemberCtx Path 提取改命名字段结构体条、routes.rs:961 注释）。
 
 ### E5. GUI 想自动化截图验证，browser MCP 一开就跑偏
 
