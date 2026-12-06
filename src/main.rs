@@ -1,5 +1,5 @@
 use clap::{Parser, Subcommand};
-use mhpigeon::cli::PostCmd;
+use mhpigeon::cli::{client::ClientCmd, PostCmd};
 
 #[derive(Parser)]
 #[command(name = "mhpigeon", version)]
@@ -29,6 +29,47 @@ enum Cmd {
         #[command(subcommand)]
         sub: PostCmd,
     },
+    /// 备份数据库快照（纯文件操作零 HTTP；活库请先停 serve——单实例纪律）
+    Backup {
+        /// 源 db 文件
+        #[arg(long)]
+        db: std::path::PathBuf,
+        /// 快照输出路径（已存在需 --force）
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// 覆盖已存在的输出文件
+        #[arg(long)]
+        force: bool,
+    },
+    /// 从快照恢复数据库（恢复后自动跑 doctor 体检，失败即非零退出；活库请先停 serve）
+    Restore {
+        /// 源备份文件
+        #[arg(long)]
+        db: std::path::PathBuf,
+        /// 恢复目标 db 路径（已存在需 --force）
+        #[arg(long)]
+        into: std::path::PathBuf,
+        /// 覆盖已存在的目标文件
+        #[arg(long)]
+        force: bool,
+    },
+    /// 按 retention 策略清理过期消息（默认 dry-run；INV14：未回执 block 永不删、
+    /// cursors 绝不触碰；活库请先停 serve——单实例纪律）
+    Cleanup {
+        /// 目标 db 文件
+        #[arg(long)]
+        db: std::path::PathBuf,
+        /// 覆盖 settings.retention_days（0=永久 no-op；缺省读 settings 键）
+        #[arg(long, allow_hyphen_values(true))]
+        days: Option<i64>,
+        /// 真删（缺省=dry-run 只报候选）
+        #[arg(long)]
+        yes: bool,
+    },
+    // P3-5 全客户端命令面 flatten 进顶层：join/send/poll/watch/status/locks(/lock)。
+    // `post send|record-failure` 别名保留于 Post 变体，零破坏共存（DECISIONS）。
+    #[command(flatten)]
+    Client(ClientCmd),
 }
 
 #[tokio::main]
@@ -82,6 +123,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     mhpigeon::cli::cmd_record_failure(&group, member, &to, level, &body)
                 }
             };
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Cmd::Backup { db, out, force } => {
+            let code = mhpigeon::cli::backup::cmd_backup(&db, &out, force);
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Cmd::Restore { db, into, force } => {
+            let code = mhpigeon::cli::backup::cmd_restore(&db, &into, force);
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Cmd::Cleanup { db, days, yes } => {
+            let code = mhpigeon::cli::cleanup::cmd_cleanup(&db, days, yes);
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Cmd::Client(c) => {
+            let code = mhpigeon::cli::client::run(c);
             if code != 0 {
                 std::process::exit(code);
             }

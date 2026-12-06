@@ -1,5 +1,6 @@
 //! store 层：纯 SQLite 逻辑（无 HTTP 知识），时间一律注入 Clock。
 pub mod audit;
+pub mod cleanup;
 pub mod groups;
 pub mod leases;
 pub mod members;
@@ -7,6 +8,7 @@ pub mod messages;
 pub mod notify;
 pub mod progress;
 pub mod resources;
+pub mod windows;
 
 /// 限额出厂默认的回退单一来源（P1-7）。001_init.sql 的 seed 行与这两个 const
 /// 必须相等——守卫测试 settings_seed_matches_rust_defaults 钉死，漂移即红；

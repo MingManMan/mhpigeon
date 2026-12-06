@@ -1,6 +1,18 @@
 # 变更日志
 格式遵循 Keep a Changelog；版本遵循 SemVer（`/v1` API 前缀自 P3 起绑定 major）。
 
+## [0.4.0-p3] - 2026-12-06
+机器侧集成层（跨群投递/声明面/备份清理/CLI 全面）：
+- **里程碑计划**（c709e3f）：P3 六项计划落盘（windows/跨群/backup/cleanup/CLI 面/收紧），验收标准先行
+- **时间窗声明面**（12db56a，DECISIONS P3-1）：`PUT/GET/DELETE .../windows`——成员声明在线时段，`spec_json` 只保证合法 JSON、语义留给生态；`(group_id,name)` UPSERT 同名覆盖、DELETE 先 404 群后 403 本人且删无行幂等 200；**纯声明面零行为耦合**（不拦截投递、不影响 online 计算，窗独立于成员生命周期）；004 迁移（schema v4）落 `windows` 表；审计只记 name 不记 spec 正文（承 INV08）
+- **跨群投递**（1a34e1b，INV13）：`send.target_group` **同名即同实体**——发件人以目标群同名成员行为化身，消息只落目标群（源群零行零位点）；B 无同名→404 校验失败零留痕；双审计成对（源群 `forward` + 目标群 `send` 同形普通审计）；限额按发件成员桶（全局 per-member 无群条件 SQL）；B 侧落行 target_group=NULL=数据层防递归；webhook fan-out 只在本目标群
+- **backup/restore + 时序两修**（ce4848f，DECISIONS P3-3）：`mhpigeon backup`（wal_checkpoint(TRUNCATE)→copy=单文件一致性快照，--force 覆盖护栏）+ `mhpigeon restore`（回灌+wal 边车连拷+**内联 doctor 强制体检**，不过 exit 1 绝不静默交付坏库）；修复①迁移 `PRAGMA user_version` 入迁移事务原子提交（半途失败整体回滚零残留，注入回归钉死）②迁移前热备 copy 前先 checkpoint 折回 -wal 已提交页
+- **保留期清理**（b5c17fb，INV14）：`mhpigeon cleanup [--days] [--yes]`——缺省 dry-run 只报候选、`--yes` 真删；天数缺省读 settings `retention_days`（0/缺键=永久 no-op）；候选谓词唯一形 `created_at<cutoff AND NOT(level=2 AND acked_at IS NULL)`=**未回执 block 永不删**；cursors 零引用（位点单调不依赖行存在）；每删量>0 群一条 `cleanup` 审计与 DELETE 同事务，0 删群不留痕；孤儿群消息也在清理面
+- **CLI 全命令面**（67be955，DECISIONS P3-5）：`join/send/poll/watch/status/locks` + `lock acquire/release`——共享 `req` helper（总超时 35s，非 2xx 打人话错误+18 项中文 hint 对照），`--json` 透传 API JSON，退出码分层 0/1/2；poll 行格式/镜像/补录命令与 post 两件套同款语义；`post send|record-failure` 别名保留零破坏共存；watch 单次形态钉死（非驻留，循环归调用方）
+- **收紧包**（9c61f36，P3-6）：settings 第六键 `allow_invite_share`（缺省开；展示策略闸——键 0=invite 展示面遮蔽，join/reset 不受闸=遮蔽非作废）；BACKLOG 终审 M-2/3/4 关账（empty_host 独立 Err 串/SSRF 非标字面 IP 声明补句/GUI IDS 29→37 补录）；限额 per-member 全局桶与 settings 改动人权限两项**裁定 close 按实况改述**（DECISIONS 2026-12-06）
+- **文档收口**（本提交）：`docs/cli.md`（全命令面逐条+实录样例+agent 集成模板）、`docs/api.md`（24 端点全表+跨群/windows/notify/settings 专节）、`ARCHITECTURE.md`（模块图+消息旅程+七条设计承诺各附违背后果，spec R4-M7）、INV13 立牌、AGENTS.md 分层地图/已知坑/命令区、README P3 全项、TESTING 计数与剧本表同步、全库 stale 数字收口
+- 测试 136 → **168 全绿**（单元 76 + 剧本 73 + 集成/CLI e2e 19）；不变量新增 **INV13**（跨群同名即同实体）/**INV14**（cleanup 保未回执 block 不触位点），全集 INV01-14 均有命名测试挂账
+
 ## [0.3.0-p2] - 2026-12-06
 人侧体验层（流式收信/推送通知/进度/Web GUI/秘密治理）：
 - **流式收信 stream**（6c5c4a1，D-P2-a/INV11）：`GET .../stream?after=&timeout=` 长轮询秒回不等满窗；**纯读零位点写入**，与 poll/watch 消费语义完全隔离；INV02 可见性谓词新站点入同源表

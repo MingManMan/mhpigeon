@@ -109,6 +109,21 @@ pub fn get_member(
     .ok_or(ApiError::MemberNotFound)
 }
 
+/// 按 (group_id, name) 查成员——P3-2 同名即同实体解析；UNIQUE(group_id,name) ⇒ 至多一行。
+pub fn find_by_name(
+    conn: &rusqlite::Connection,
+    group_id: &str,
+    name: &str,
+) -> rusqlite::Result<Option<Member>> {
+    conn.query_row(
+        "SELECT id, group_id, name, kind, secret_hash, last_seen_at \
+         FROM members WHERE group_id = ?1 AND name = ?2",
+        rusqlite::params![group_id, name],
+        map_member,
+    )
+    .optional()
+}
+
 /// 查成员所属群 id；miss → MemberNotFound。
 pub fn member_group(conn: &rusqlite::Connection, member_id: i64) -> ApiResult<String> {
     conn.query_row(

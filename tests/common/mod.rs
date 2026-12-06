@@ -209,6 +209,9 @@ impl TestApp {
             "POST" => self.agent.post(&u),
             // P1-7：PATCH 分支（ureq 2.12 Agent::patch）——最小扩展，GET/POST 路径不动。
             "PATCH" => self.agent.patch(&u),
+            // P3-1：PUT/DELETE 分支（windows 端点），其余路径行为不动。
+            "PUT" => self.agent.put(&u),
+            "DELETE" => self.agent.delete(&u),
             _ => self.agent.get(&u),
         };
         if let Some((id, sec)) = &auth {

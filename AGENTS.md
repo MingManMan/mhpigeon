@@ -25,12 +25,18 @@
 VM=node2 ./vrun.sh               # 换 VM；pigeon-test 不存在则按 docs/TESTING.md「VM 重建步骤」
 cargo run -- serve --db p.sqlite # 开发用（本机可编译运行服务本身）
 cargo run -- doctor --db p.sqlite --json
+cargo run -- poll --url http://127.0.0.1:8470 --group <gid> --member <id> --secret <s>
+# CLI 客户面（P3-5）：join/send/poll/watch/status/locks(+lock acquire/release)——
+# 全命令语法/默认值/退出码分层(0/1/2)=docs/cli.md；API 面=docs/api.md
 ```
 
 ## 分层地图
 `store/`=纯 SQL（零 axum 知识，签名收 `&Connection`+`&dyn Clock`）→ `http/`=axum 路由+MemberCtx 鉴权提取器（每 handler 恰一次 `db.lock()`）→ `main`=clap。`db::open`=WAL+迁移+迁移前热备（`<stem>.bak-pre1`）；`doctor`=只读体检，承诺零写入。
 - `webhook.rs`=outbox worker：1s tokio tick；**两个取锁段**（SELECT due 段 / 回写结果段）之间绝不持锁——中间只跑 `spawn_blocking` 网络投递，绝不持锁跨 sleep；两个锁段也禁与 handler 的锁临界区交叉持锁（单写者锁全局唯一）。settings 校验在 `http/routes.rs` 内联（无独立 store/settings.rs 模块）。
-- GUI=`http/static/index.html` 单文件，`include_str!` 编入二进制（零外联资源，no-store 下发）；DOM id 契约由 `tests/scenarios/p2_static.rs` 的 IDS 数组锁死——**只增不删**，删改 id=契约破坏。
+- GUI=`http/static/index.html` 单文件，`include_str!` 编入二进制（零外联资源，no-store 下发）；DOM id 契约由 `tests/scenarios/p2_static.rs` 的 IDS 数组锁死（37 枚）——**只增不删**，删改 id=契约破坏。
+- `cli/`=CLI 全实现四块：`mod.rs`（post send/record-failure 两件套+镜像行格式——格式由本文件单测逐字钉死，改格式=改契约须记 DECISIONS）、`backup.rs`（checkpoint→copy 快照；restore 内联 doctor 体检不过 exit 1）、`cleanup.rs`（dry-run 默认/`--yes` 真删，INV14；天数缺省读 settings.retention_days）、`client.rs`（join…lock 全客户命令面，共享 `req` helper：HTTP 总超时 35s/connect 3s，非 2xx 打人话错误+hint 表对照 docs/error-codes.md，`--json`=透传 API JSON）。
+- `store/windows.rs`=时间窗声明面（PUT 以 `(group_id,name)` UPSERT、spec_json 只保证合法 JSON 语义留给生态、DELETE 先 404 群后 403 本人）——**零行为耦合**：不拦截投递不影响 online（DECISIONS P3-1）。
+- `store/cleanup.rs`=保留期候选/删除唯一谓词源 `candidate_where`（plan/purge 别名限定同源生成，INV14），audit cleanup 与 DELETE 同事务。
 
 ## 已知坑（勿重踩）
 - macOS VM 并发上限 2；VM 内 rustup 走 rsproxy.cn 镜像；新 VM 需注公钥（expect_ssh_copy.exp）+`vmsh refresh` 刷 IP——权威步骤在 docs/TESTING.md（旧 setup-test-vm.sh 已不在盘上）。
@@ -39,4 +45,5 @@ cargo run -- doctor --db p.sqlite --json
 - cargo 1.100 新 lint：Cargo.toml 的 `[lints.cargo] unused_dependencies="allow"` 为骨架期遗留，依赖全部就位后评估移除。
 - 报告必须**commit 落盘后**才发（曾有报告早于落盘事故）；报告附防伪三件套逐字输出：`git log -2` + `git show --stat HEAD` + vrun 全量计数行。
 - browser MCP 会被本会话 GUI 页劫持（导航到 harness 自己的页面），GUI 视觉验证不走 browser MCP，走 TESTING.md 人工自测清单。
-- settings 五键校验逻辑在 `src/http/routes.rs` 的 PATCH handler 内，不在 store 层；加键改这里+INV09 测试。
+- settings 六键校验逻辑在 `src/http/routes.rs` 的 PATCH handler 内，不在 store 层；加键改这里+INV09 测试+docs/api.md 六键表。
+- axum 双参路由（如 `/locks/{id}/release` 与 `/{gid}` 系并存）提取器律：Path 提取必须用**只声明所需字段的结构体**（`Path<LockPath{ id }>` / MemberCtx 的 `GidPath{ gid }`，serde 忽略未知键）；直接 `Path<String>` 在双参路由上 500 "Wrong number of path arguments"——新路由照 routes.rs 现有 WindowPath/LockPath 写法（routes.rs:946 注释）。

@@ -1,4 +1,4 @@
-//! axum 路由装配：GUI 静态 2 路径 + healthz + /v1 下 16 路径 / 21 method+path 端点（含 lease/lease.release/watch/stream/audit/locks/lock.release/settings/notify/notify.get/notify.outbox/progress/progress.list）。状态 = Arc<AppState>。
+//! axum 路由装配：GUI 静态 2 路径 + healthz + /v1 下 19 路径 / 24 method+path 端点（含 lease/lease.release/watch/stream/audit/locks/lock.release/settings/notify/notify.get/notify.outbox/progress/progress.list/windows/window.delete 等）。状态 = Arc<AppState>。
 pub mod auth;
 pub mod json;
 pub mod routes;
@@ -6,7 +6,8 @@ pub mod routes;
 use std::sync::Arc;
 
 use axum::response::{Html, IntoResponse};
-use axum::routing::{get, patch, post};
+// delete=顶层函数（windows/{name}）；PUT 面经 MethodRouter::put 方法，无需 import。
+use axum::routing::{delete, get, patch, post};
 
 use crate::state::AppState;
 
@@ -58,5 +59,11 @@ pub fn router(state: Arc<AppState>) -> axum::Router {
             "/v1/groups/{gid}/progress",
             get(routes::progress_list).post(routes::progress_report),
         )
+        // P3-1：时间窗值守声明（纯声明面零行为耦合；删=仅本人窗，见 DECISIONS）
+        .route(
+            "/v1/groups/{gid}/windows",
+            get(routes::window_list).put(routes::window_put),
+        )
+        .route("/v1/groups/{gid}/windows/{name}", delete(routes::window_delete))
         .with_state(state)
 }

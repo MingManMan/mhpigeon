@@ -1,4 +1,4 @@
-//! 18 个 handler：全部 Json 进出；DB 一律经 `state.db.lock().await`（单写者 by design）。
+//! 25 个 handler：全部 Json 进出；DB 一律经 `state.db.lock().await`（单写者 by design）。
 //! 例外：watch/stream 长轮询按轮次取锁（每轮 lock→读→drop→sleep），绝不持锁跨 sleep。
 //! store 错误经 ApiError 的 IntoResponse 自动输出 {"error": code}。
 use std::collections::HashMap;
@@ -34,6 +34,9 @@ pub struct MsgReq {
     pub to: Option<i64>,
     #[serde(default)]
     pub level: i64,
+    /// P3-2 跨群投递：Some(目标群 gid)=同名即同实体 forward；缺省=普通 send（零行为变化）。
+    #[serde(default)]
+    pub target_group: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -106,6 +109,37 @@ pub async fn post_message(
     // 红线（INV08）：审计只记 body 字节数，正文一字不进 audit 表——先取 size 再 move body。
     let size = req.body.len() as i64;
     let db = state.db.lock().await;
+    // P3-2 跨群分支：独立代码路径（store::send_forwarded 校验+落行+fan-out），普通 send 零改动。
+    if let Some(dst) = &req.target_group {
+        let m = crate::store::messages::send_forwarded(
+            &db,
+            &ctx.gid,
+            dst,
+            ctx.member_id,
+            req.to,
+            req.level,
+            &req.body,
+            &*state.clock,
+        )?;
+        // 审计成对（契约 5）：A=forward 锚 B 行 id，B=send 与普通埋点同形制；上面 `?` 早退 ⇒ 404/400/429 零留痕。
+        crate::store::audit::record(
+            &db,
+            &*state.clock,
+            &ctx.gid,
+            Some(ctx.member_id),
+            crate::store::audit::action::FORWARD,
+            json!({"target_group": dst, "msg_in_target": m.id}),
+        )?;
+        crate::store::audit::record(
+            &db,
+            &*state.clock,
+            dst,
+            Some(m.from_member_id),
+            crate::store::audit::action::SEND,
+            json!({"msg_id": m.id, "to": m.to_member_id, "level": m.level, "size": size}),
+        )?;
+        return Ok(Json(json!({ "message_id": m.id, "forwarded_to": dst })));
+    }
     let m = crate::store::messages::send(
         &db,
         ctx.member_id,
@@ -511,6 +545,8 @@ pub async fn lock_release(
 /// （值仅 "0"/"1"，SSRF 私网闸开关，读取端回退 "1"=放行，不加 001 seed 行——见 DECISIONS）；
 /// P2-5 收编双债：未知键经 flatten 收集、非空即 400（原静默忽略）+ online_window_s 第四限额键；
 /// P2-6.5 第五键 admin_token=write-only 秘密键（INV12，语义见 patch_settings doc）。
+/// P3-6 第六键 allow_invite_share="0"/"1"（邀请码展示策略闸，缺键回退 "1"=开，
+/// 缺键形态同 webhook_allow_private；遮蔽语义与"无成员回显面"实态见 DECISIONS）。
 #[derive(Deserialize)]
 pub struct PatchSettingsReq {
     #[serde(default)]
@@ -521,6 +557,8 @@ pub struct PatchSettingsReq {
     pub webhook_allow_private: Option<String>,
     #[serde(default)]
     pub online_window_s: Option<i64>,
+    #[serde(default)]
+    pub allow_invite_share: Option<String>,
     #[serde(default, deserialize_with = "de_admin_token_field")]
     pub admin_token: Option<Option<String>>,
     #[serde(flatten)]
@@ -547,10 +585,13 @@ where
 /// 范围钉死 rate 1..=10000、bytes 1024..=1048576、online_window_s 5..=3600（闭区间）。
 /// 成功每键一行
 /// setting_change 审计（old=写入前生效值，缺键时=回退默认），写入序固定
-/// rate→bytes→wap→online_window_s→admin_token（审计行序确定，场景测试钉死）。被拒 400 不留痕（承 P1-5 律）。
-/// 响应=五键完整生效快照（含未改键）。admin_token 为 write-only 秘密键（P2-6.5/INV12）：
+/// rate→bytes→wap→online_window_s→allow_invite_share→admin_token（审计行序确定，场景测试钉死）。被拒 400 不留痕（承 P1-5 律）。
+/// 响应=六键完整生效快照（含未改键）。admin_token 为 write-only 秘密键（P2-6.5/INV12）：
 /// 空串或显式 null=清除（DELETE 行），非空=设置（字符数 16..=256），快照回显恒 "***"/null，
 /// 该键审计 detail 只记 {"key","changed":true} 无 old/new。
+/// P3-6 第六键 allow_invite_share：邀请码展示策略闸（"0"/"1"，缺键回退 "1"）。实态=成员响应面
+/// 本无 invite_token 回显点（仅建群一次性+admin reset，见 DECISIONS）——键 0 下 join 不受闸
+/// （遮蔽非作废），reset 不受闸（admin 功能前提）；闸=未来任何 invite 展示面的强制遮蔽点。
 pub async fn patch_settings(
     State(state): State<Arc<AppState>>,
     ctx: MemberCtx,
@@ -565,6 +606,7 @@ pub async fn patch_settings(
         && req.message_max_bytes.is_none()
         && req.webhook_allow_private.is_none()
         && req.online_window_s.is_none()
+        && req.allow_invite_share.is_none()
         && req.admin_token.is_none()
     {
         return Err(ApiError::BadRequest); // 至少含一键
@@ -581,6 +623,10 @@ pub async fn patch_settings(
     }
     // P2-5 第四键：online 窗口秒数，闭区间 5..=3600（下限防 1s 抖动闪断，上限 1h）
     if req.online_window_s.is_some_and(|v| !(5..=3600).contains(&v)) {
+        return Err(ApiError::BadRequest);
+    }
+    // P3-6 第六键：值域钉死 "0"/"1"，其余 400 零写痕（INV09 同律）
+    if req.allow_invite_share.as_deref().is_some_and(|v| v != "0" && v != "1") {
         return Err(ApiError::BadRequest);
     }
     // P2-6.5 第五键：清除路（显式 null/空串）无长度校验；非空=字符数 16..=256 闭区间，
@@ -654,6 +700,20 @@ pub async fn patch_settings(
             json!({"key": "online_window_s", "old": old, "new": new}),
         )?;
     }
+    if let Some(new) = req.allow_invite_share.as_deref() {
+        // P3-6 第六键：缺键 old=回退默认 "1"（无 seed 行，同 wap 裁定）；写入序第四限额键后、admin_token 前
+        let old = crate::store::setting_str(&db, "allow_invite_share")
+            .unwrap_or_else(|| "1".to_string());
+        crate::store::notify::put_setting_str(&db, "allow_invite_share", new)?;
+        crate::store::audit::record(
+            &db,
+            &*state.clock,
+            &ctx.gid,
+            Some(ctx.member_id),
+            crate::store::audit::action::SETTING_CHANGE,
+            json!({"key": "allow_invite_share", "old": old, "new": new}),
+        )?;
+    }
     // P2-6.5 第五键 admin_token（写入序固定第五，审计行序确定承四键律）：
     // INV12 站点——audit detail 无 old/new（明文禁入审计）；清除=DELETE 行而非写
     // 空值（空值行会被空 Bearer 在 constant_time_eq 穿透，见 store::delete_setting）。
@@ -691,6 +751,8 @@ pub async fn patch_settings(
             "online_window_s",
             crate::store::DEFAULT_ONLINE_WINDOW_S
         ),
+        "allow_invite_share": crate::store::setting_str(&db, "allow_invite_share")
+            .unwrap_or_else(|| "1".to_string()),
         "admin_token": crate::store::setting_str(&db, "admin_token").map(|_| "***"),
     })))
 }
@@ -828,4 +890,83 @@ pub async fn progress_list(
     let db = state.db.lock().await;
     let rows = crate::store::progress::latest_per_member(&db, &ctx.gid)?;
     Ok(Json(json!({ "entries": rows })))
+}
+
+/// P3-1 时间窗声明请求体：spec_json=合法 JSON 字符串（store 面 parse 校验）；
+/// name 缺省=本人名（他人代报暂不支持，见 DECISIONS——声明面最小语义）。
+#[derive(Deserialize)]
+pub struct WindowPutReq {
+    pub spec_json: String,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// PUT /v1/groups/{gid}/windows：本人值守窗声明（同名 UPSERT=更新）。
+/// 400（spec_json 非法/name 空白）经 store `?` 早返回零写痕零审计。
+pub async fn window_put(
+    State(state): State<Arc<AppState>>,
+    ctx: MemberCtx,
+    Json(req): Json<WindowPutReq>,
+) -> ApiResult<Json<Value>> {
+    let db = state.db.lock().await;
+    let name = match req.name {
+        Some(n) => n,
+        None => crate::store::members::get_member(&db, &ctx.gid, ctx.member_id)?.name,
+    };
+    crate::store::windows::set(
+        &db,
+        &ctx.gid,
+        ctx.member_id,
+        &name,
+        &req.spec_json,
+        &*state.clock,
+    )?;
+    // 审计 detail 只记 name——spec_json 正文禁入审计面（哨兵串测试钉死）。
+    crate::store::audit::record(
+        &db,
+        &*state.clock,
+        &ctx.gid,
+        Some(ctx.member_id),
+        crate::store::audit::action::WINDOW_SET,
+        json!({"name": name}),
+    )?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// GET /v1/groups/{gid}/windows：全群窗清单（LEFT JOIN kind，name 升序）→ {"windows":[...]}。
+pub async fn window_list(
+    State(state): State<Arc<AppState>>,
+    ctx: MemberCtx,
+) -> ApiResult<Json<Value>> {
+    let db = state.db.lock().await;
+    let rows = crate::store::windows::list(&db, &ctx.gid)?;
+    Ok(Json(json!({ "windows": rows })))
+}
+
+/// 删除端点路径参数：只声明 name 字段（serde 忽略 gid——同 LockPath 律；
+/// `Path<String>` 在双参数路由上报 500 Wrong number of path arguments，禁单值形）。
+#[derive(Deserialize)]
+pub struct WindowPath {
+    name: String,
+}
+
+/// DELETE /v1/groups/{gid}/windows/{name}：仅本人窗可删（403 面=删他人窗）；
+/// 删无行=200 幂等（lease release 同律）。403/404 被拒不留痕（承 lock_release 律）。
+pub async fn window_delete(
+    State(state): State<Arc<AppState>>,
+    ctx: MemberCtx,
+    Path(p): Path<WindowPath>,
+) -> ApiResult<Json<Value>> {
+    let db = state.db.lock().await;
+    let name = p.name;
+    crate::store::windows::delete(&db, &ctx.gid, ctx.member_id, &name)?;
+    crate::store::audit::record(
+        &db,
+        &*state.clock,
+        &ctx.gid,
+        Some(ctx.member_id),
+        crate::store::audit::action::WINDOW_DELETE,
+        json!({"name": name}),
+    )?;
+    Ok(Json(json!({ "ok": true })))
 }
