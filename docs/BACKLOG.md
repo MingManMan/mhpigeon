@@ -17,6 +17,10 @@
 - **CLI exit 2**（clap 用法错）无端到端测试（代码路径存在，cli/mod.rs）。
 - **vrun.sh 依赖外部 vmsh**：仓库自含性缺口，R4-M1 开源要求"陌生 AI clone 即用"——P4 发布前内置或文档化到 TESTING.md。
 
+- **validate_url 内部 Err 串复用**（终审 M-2）：host 缺失返回 `Err("bad_scheme")`（notify.rs:72-74），对外统一映射 400 无契约影响；P3 加 `empty_host` 串提升可读性。
+- **SSRF 非标字面 IP 形声明缺句**（终审 M-3）：`http://127.1`/`http://0x7f000001` 在 is_private_literal parse 失败按域名放行（inet_aton 家族可解为回环）；属"只做字面 IP 判定"已声明限制的子情形，P3 SECURITY.md §2 加一句点名。
+- **GUI 辅助 id 未入契约册**（终审 M-4）：secret-line/secret-copy 与 7 个 pane-* 视图根不在 p2_static IDS[29]；P3 上 GUI E2E 时补录。
+
 ## 测试环境
 - pigeon-test VM 未入 git（本机资产）：TESTING.md 需含从零重建三台 VM 的步骤（P4）。
 - [ ] invite_token 经 GET 群详情对任意成员可见=成员可转邀（产品语义选择，GUI 邀请复制区依赖此）；P3 收紧为群设置 allow_invite_share（默认开），终审已知 | P3

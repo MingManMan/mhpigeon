@@ -132,7 +132,7 @@ pub fn poll(
     Ok(rows)
 }
 
-/// stream=只读眼睛：不读不写 cursors（D-P2-a）。INV02 谓词第四处，逐字复刻 poll。
+/// stream=只读眼睛：不读不写 cursors（D-P2-a）。INV02 全形五处之 stream（INVARIANTS.md L6 序第二），谓词逐字复刻 poll。
 /// 与 poll 的差异仅两处：起点用入参 after_id（不查 cursor_of）、无 ack 分支——纯单 SELECT。
 pub fn stream(
     conn: &rusqlite::Connection,
@@ -191,7 +191,7 @@ pub fn unread_count(
 
 /// INV07 发方视角：我发出的、level=2、尚未回执（acked_at 全局单点）的消息。
 /// 广播(to NULL)也在内，to=None。"与我相关"谓词取 INV02 三谓词的自发支 `from_member_id = ?m`
-/// （列名/形制与三谓词逐字同源，第四处）。无 acked_at 之外的时间条件；ORDER BY id 确定性。
+/// （列名/形制与全形五处逐字同源，本函数=sender 半形非全形站点，全形名录见 INVARIANTS.md L6）。无 acked_at 之外的时间条件；ORDER BY id 确定性。
 pub fn blocks_awaited_as_sender(
     conn: &rusqlite::Connection,
     gid: &str,
