@@ -6,16 +6,17 @@ use std::path::Path;
 use rusqlite::{Connection, Result};
 
 /// 当前 schema 版本（内嵌迁移列表的终点）。
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 const MIG_1: &str = include_str!("migrations/001_init.sql");
 const MIG_2: &str = include_str!("migrations/002_p1.sql");
 const MIG_3: &str = include_str!("migrations/003_p2.sql");
 const MIG_4: &str = include_str!("migrations/004_p3.sql");
+const MIG_5: &str = include_str!("migrations/005_p4.sql");
 
 /// 内嵌迁移列表：(目标版本号, SQL)，必须按版本升序。
 const MIGRATIONS: &[(&str, &str)] =
-    &[("1", MIG_1), ("2", MIG_2), ("3", MIG_3), ("4", MIG_4)];
+    &[("1", MIG_1), ("2", MIG_2), ("3", MIG_3), ("4", MIG_4), ("5", MIG_5)];
 
 /// 读库 schema 版本（PRAGMA user_version）。
 pub fn user_version(conn: &Connection) -> Result<i64> {

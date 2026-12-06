@@ -53,6 +53,7 @@ fn map_member(r: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
 /// UNIQUE(group_id,name) 冲突 → NameTaken。
 /// 入群即心跳：last_seen_at 与 created_at 同写 now（P1-3 语义，入群声明在线）。
 /// 返回结构体的 last_seen_at 仍为 None（描述"入库前"的成员，与既有单测一致）。
+/// 成员 INSERT 与历史默认已读回填同 tx（D-READ-b：新人未读从入群时刻起算）。
 pub fn join(
     conn: &rusqlite::Connection,
     invite: &str,
@@ -68,7 +69,10 @@ pub fn join(
     let secret = rand_hex(32);
     let secret_hash = sha256_hex(&secret);
     let now = clock.now_ms() as i64;
-    match conn.execute(
+    // unchecked=单写者假设（cleanup::purge/apply_migration 同先例）：成员行与
+    // msg_reads 回填原子提交，绝不暴露"成员已入库、历史未回填"的半态。
+    let tx = conn.unchecked_transaction()?;
+    match tx.execute(
         "INSERT INTO members(group_id, name, kind, secret_hash, created_at, last_seen_at) \
          VALUES(?1, ?2, ?3, ?4, ?5, ?5)",
         rusqlite::params![group.id, name, kind, secret_hash, now],
@@ -82,8 +86,11 @@ pub fn join(
         Err(e) => return Err(e.into()),
         Ok(_) => {}
     }
+    let member_id = conn.last_insert_rowid();
+    super::reads::backfill_history_as_read(conn, &group.id, member_id, clock)?;
+    tx.commit()?;
     let m = Member {
-        id: conn.last_insert_rowid(),
+        id: member_id,
         group_id: group.id,
         name: name.to_string(),
         kind: kind.to_string(),

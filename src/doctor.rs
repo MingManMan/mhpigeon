@@ -5,10 +5,10 @@
 use rusqlite::Connection;
 use serde::Serialize;
 
-/// 迁移 001..004 应建的真实表（sqlite_sequence 为 AUTOINCREMENT 系统表，不计）。
-const EXPECTED_TABLES: [&str; 9] = [
+/// 迁移 001..005 应建的真实表（sqlite_sequence 为 AUTOINCREMENT 系统表，不计）。
+const EXPECTED_TABLES: [&str; 10] = [
     "groups", "members", "messages", "cursors", "settings", "leases", "audit", "resources",
-    "windows",
+    "windows", "msg_reads",
 ];
 /// 迁移 001 随表种入的已知设置键。
 const EXPECTED_SETTINGS: [&str; 3] =
@@ -59,7 +59,7 @@ pub fn run_checks(conn: &Connection, clock: &dyn crate::clock::Clock) -> DoctorR
     };
     checks.push(Check { name: "schema_current", ok, detail });
 
-    // 3) 9 张真实表全在 sqlite_master（EXPECTED_TABLES）；detail 列出缺失名。
+    // 3) 10 张真实表全在 sqlite_master（EXPECTED_TABLES）；detail 列出缺失名。
     let mut missing: Vec<&str> = Vec::new();
     let mut query_err: Option<String> = None;
     for t in EXPECTED_TABLES {
@@ -151,6 +151,18 @@ mod tests {
         let report = run_checks(&conn, &crate::clock::MockClock::new(1_000_000));
         assert!(report.all_pass(), "checks={:?}", report.checks);
         assert_eq!(report.checks.len(), 5);
+    }
+    #[test]
+    fn doctor_tables_ten() {
+        // F1：v5 库十张真实表（005 增 msg_reads），tables 检查过且基线名录含 msg_reads。
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("db.sqlite");
+        let conn = crate::db::open(&p).unwrap();
+        let report = run_checks(&conn, &crate::clock::MockClock::new(1_000_000));
+        let t = report.checks.iter().find(|c| c.name == "tables_present").unwrap();
+        assert!(t.ok, "v5 新库 tables 检查应 ok：{}", t.detail);
+        assert_eq!(EXPECTED_TABLES.len(), 10, "doctor 表基线=10 张（005 起含 msg_reads）");
+        assert!(EXPECTED_TABLES.contains(&"msg_reads"), "EXPECTED_TABLES 须含 msg_reads");
     }
     #[test]
     fn missing_tables_detected() {
