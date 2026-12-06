@@ -19,3 +19,4 @@
 
 ## 测试环境
 - pigeon-test VM 未入 git（本机资产）：TESTING.md 需含从零重建三台 VM 的步骤（P4）。
+- [ ] invite_token 经 GET 群详情对任意成员可见=成员可转邀（产品语义选择，GUI 邀请复制区依赖此）；P3 收紧为群设置 allow_invite_share（默认开），终审已知 | P3
