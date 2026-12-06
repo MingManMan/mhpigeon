@@ -1,5 +1,6 @@
 //! store 层：纯 SQLite 逻辑（无 HTTP 知识），时间一律注入 Clock。
 pub mod groups;
+pub mod members;
 
 /// 读 settings 表整数值；键不存在返回 0。
 /// 本任务仅测试在用；http/后续 store 任务接入前对 lib 目标暂为未用。

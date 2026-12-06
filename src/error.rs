@@ -7,6 +7,7 @@ pub enum ApiError {
     MemberSecretInvalid,
     InviteInvalid,
     NameTaken,
+    KindInvalid,
     LeaseHeld,
     SlotTaken,
     RateLimited,
@@ -22,6 +23,7 @@ impl ApiError {
             Self::MemberSecretInvalid => "member_secret_invalid",
             Self::InviteInvalid => "invite_invalid",
             Self::NameTaken => "name_taken",
+            Self::KindInvalid => "kind_invalid",
             Self::LeaseHeld => "lease_held",
             Self::SlotTaken => "slot_taken",
             Self::RateLimited => "rate_limited",
@@ -35,7 +37,7 @@ impl ApiError {
             Self::GroupNotFound | Self::MemberNotFound => 404,
             Self::NameTaken | Self::LeaseHeld | Self::SlotTaken => 409,
             Self::RateLimited => 429,
-            Self::MessageTooLarge => 400,
+            Self::MessageTooLarge | Self::KindInvalid => 400,
             Self::Db(_) => 500,
         }
     }
@@ -67,6 +69,7 @@ mod tests {
         assert_eq!(ApiError::MemberSecretInvalid.code(), "member_secret_invalid");
         assert_eq!(ApiError::InviteInvalid.code(), "invite_invalid");
         assert_eq!(ApiError::NameTaken.code(), "name_taken");
+        assert_eq!(ApiError::KindInvalid.code(), "kind_invalid");
         assert_eq!(ApiError::LeaseHeld.code(), "lease_held");
         assert_eq!(ApiError::SlotTaken.code(), "slot_taken");
         assert_eq!(ApiError::RateLimited.code(), "rate_limited");
@@ -84,6 +87,7 @@ mod tests {
         assert_eq!(ApiError::LeaseHeld.status(), 409);
         assert_eq!(ApiError::SlotTaken.status(), 409);
         assert_eq!(ApiError::RateLimited.status(), 429);
+        assert_eq!(ApiError::KindInvalid.status(), 400);
         assert_eq!(ApiError::Db("x".into()).status(), 500);
     }
 }
