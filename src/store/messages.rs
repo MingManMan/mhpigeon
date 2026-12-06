@@ -213,8 +213,9 @@ pub fn stream(
     Ok(rows)
 }
 
-/// ack：仅本群参与者（收发任一方）可对该消息置 acked_at=now；
-/// 命中 0 行（不存在/非参与者）→ MessageNotFound。不推进位点。
+/// ack=D-READ-c①：两步——可见性校验（不存在/跨群/非参与者→MessageNotFound，外部 404 行为
+/// 与旧一致）→ mark_read 写 msg_reads（INSERT OR IGNORE 幂等，重复 ack 恒 Ok）。acked_at 列
+/// 冻结不再写（D-READ-d）。不推进位点（INV01：回执≠消费）。
 pub fn ack_one(
     conn: &rusqlite::Connection,
     group_id: &str,
@@ -222,19 +223,24 @@ pub fn ack_one(
     msg_id: i64,
     clock: &dyn Clock,
 ) -> ApiResult<()> {
-    let n = conn.execute(
-        "UPDATE messages SET acked_at = ?1 \
-         WHERE id = ?2 AND group_id = ?3 \
-           AND (to_member_id IS NULL OR to_member_id = ?4 OR from_member_id = ?4)",
-        rusqlite::params![clock.now_ms() as i64, msg_id, group_id, member_id],
-    )?;
-    if n == 0 {
+    let visible: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM messages \
+             WHERE id = ?1 AND group_id = ?2 \
+               AND (to_member_id IS NULL OR to_member_id = ?3 OR from_member_id = ?3)",
+            rusqlite::params![msg_id, group_id, member_id],
+            |_| Ok(1),
+        )
+        .optional()?;
+    if visible.is_none() {
         return Err(ApiError::MessageNotFound);
     }
+    crate::store::reads::mark_read(conn, msg_id, member_id, clock)?;
     Ok(())
 }
 
-/// 未读数：位点之后、该成员可见、且尚未 ack 的消息条数。
+/// 未读数=D-READ-c②：位点之后、该成员可见、非自发、且本人无 msg_reads 行的条数。
+/// 位点条件保留（INV01 poll 语义不动）；自发排除修 bug2；INV02 全形三谓词逐字不变。
 pub fn unread_count(
     conn: &rusqlite::Connection,
     group_id: &str,
@@ -243,16 +249,19 @@ pub fn unread_count(
     let cur = cursor_of(conn, group_id, member_id)?;
     conn.query_row(
         "SELECT COUNT(*) FROM messages \
-         WHERE group_id = ?1 AND id > ?2 AND acked_at IS NULL \
+         WHERE group_id = ?1 AND id > ?2 AND from_member_id != ?3 \
+           AND NOT EXISTS(SELECT 1 FROM msg_reads r \
+                          WHERE r.message_id = messages.id AND r.member_id = ?3) \
            AND (to_member_id IS NULL OR to_member_id = ?3 OR from_member_id = ?3)",
         rusqlite::params![group_id, cur, member_id],
         |r| r.get(0),
     )
 }
 
-/// INV07 发方视角：我发出的、level=2、尚未回执（acked_at 全局单点）的消息。
-/// 广播(to NULL)也在内，to=None。"与我相关"谓词取 INV02 三谓词的自发支 `from_member_id = ?m`
-/// （列名/形制与全形五处逐字同源，本函数=sender 半形非全形站点，全形名录见 INVARIANTS.md L6）。无 acked_at 之外的时间条件；ORDER BY id 确定性。
+/// INV07 发方视角=D-READ-c④：我发出的、level=2、账未结的消息。闭环条件：
+/// DM=收件人必须有 msg_reads 行；广播=任一他人（≠from）有行即清账（承 P1-4 裁定）；
+/// 自发/第三人 ack 不清 sender 账。"与我相关"谓词取 INV02 三谓词的自发支 `from_member_id = ?m`
+/// （列名/形制与全形五处逐字同源，本函数=sender 半形非全形站点，全形名录见 INVARIANTS.md L6）。无时间条件；ORDER BY id 确定性。
 pub fn blocks_awaited_as_sender(
     conn: &rusqlite::Connection,
     gid: &str,
@@ -260,8 +269,11 @@ pub fn blocks_awaited_as_sender(
 ) -> ApiResult<Vec<(i64, Option<i64>)>> {
     let mut stmt = conn.prepare(
         "SELECT id, to_member_id FROM messages \
-         WHERE group_id = ?1 AND level = 2 AND acked_at IS NULL \
-           AND from_member_id = ?2 \
+         WHERE group_id = ?1 AND level = 2 AND from_member_id = ?2 \
+           AND NOT EXISTS(SELECT 1 FROM msg_reads r WHERE r.message_id = messages.id AND \
+             (CASE WHEN messages.to_member_id IS NULL \
+                   THEN r.member_id != messages.from_member_id \
+                   ELSE r.member_id = messages.to_member_id END)) \
          ORDER BY id ASC",
     )?;
     let rows: Vec<(i64, Option<i64>)> = stmt
@@ -270,9 +282,10 @@ pub fn blocks_awaited_as_sender(
     Ok(rows)
 }
 
-/// INV07 收方视角：发给我（含广播）、level=2、未闭环、且不是我自发的。
+/// INV07 收方视角=D-READ-c③：发给我（含广播）、level=2、本人无 msg_reads 行、且非自发。
+/// 接收人本人的行才算数（发送者/第三人 ack 偷不清账=bug1 根治）。
 /// 可见性复刻 INV02 谓词逐字原形（第五处），外加 `from_member_id != ?2` 显式排除自发
-/// （防自己给自己造的 block 挂账）。无 acked_at 之外的时间条件；ORDER BY id 确定性。
+/// （防自己给自己造的 block 挂账）。无时间条件；ORDER BY id 确定性。
 pub fn blocks_pending_as_receiver(
     conn: &rusqlite::Connection,
     gid: &str,
@@ -280,7 +293,9 @@ pub fn blocks_pending_as_receiver(
 ) -> ApiResult<Vec<i64>> {
     let mut stmt = conn.prepare(
         "SELECT id FROM messages \
-         WHERE group_id = ?1 AND level = 2 AND acked_at IS NULL \
+         WHERE group_id = ?1 AND level = 2 \
+           AND NOT EXISTS(SELECT 1 FROM msg_reads r \
+                          WHERE r.message_id = messages.id AND r.member_id = ?2) \
            AND (to_member_id IS NULL OR to_member_id = ?2 OR from_member_id = ?2) \
            AND from_member_id != ?2 \
          ORDER BY id ASC",
@@ -439,7 +454,8 @@ mod tests {
     }
 
     #[test]
-    fn level_passthrough_and_ack_one_sets_acked_at() {
+    fn level_passthrough_and_ack_one_marks_read() {
+        // 翻新（D-READ-c/d）：原断言 acked_at=Some(8888)→改 msg_reads 口径+acked_at 列冻结恒 null。
         let (c, gid, inv, ck) = setup();
         let a = member(&c, &inv, "a", &ck);
         let b = member(&c, &inv, "b", &ck);
@@ -449,7 +465,16 @@ mod tests {
         ck.set(8888);
         ack_one(&c, &gid, b, m.id, &ck).unwrap();
         let got = poll(&c, &gid, b, false, &ck).unwrap();
-        assert_eq!(got[0].acked_at, Some(8888));
+        assert_eq!(got[0].acked_at, None, "acked_at 列冻结恒 null（D-READ-d）");
+        assert!(crate::store::reads::has_read(&c, m.id, b).unwrap(), "ack 事实=msg_reads 有行");
+        let read_at: i64 = c
+            .query_row(
+                "SELECT read_at FROM msg_reads WHERE message_id = ?1 AND member_id = ?2",
+                rusqlite::params![m.id, b],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(read_at, 8888, "read_at=ack 时刻（Clock 注入）");
         assert_eq!(unread_count(&c, &gid, b).unwrap(), 0);
     }
     #[test]
@@ -487,10 +512,13 @@ mod tests {
         let m = send(&c, a, None, 2, "bcast block".into(), &ck).unwrap();
         assert_eq!(blocks_awaited_as_sender(&c, &gid, a).unwrap(), vec![(m.id, None)]);
         assert_eq!(blocks_pending_as_receiver(&c, &gid, b).unwrap(), vec![m.id]);
-        // 另一成员 c ack → acked_at 全局单点闭环，发方挂账与 b 的欠账同时消失
+        // 翻新（D-READ-c）：c ack 清发方 a 挂账（广播=任一他人读，承 P1-4），但 b 欠账 per-成员
+        // 自己读才清（原"全局单点两侧同时消失"断言即 bug1 温床）——b 自 ack 后才清。
         ack_one(&c, &gid, e, m.id, &ck).unwrap();
-        assert!(blocks_awaited_as_sender(&c, &gid, a).unwrap().is_empty(), "广播 block 任何人 ack 即闭环");
-        assert!(blocks_pending_as_receiver(&c, &gid, b).unwrap().is_empty());
+        assert!(blocks_awaited_as_sender(&c, &gid, a).unwrap().is_empty(), "广播 block 任一他人 ack 即清发方账");
+        assert_eq!(blocks_pending_as_receiver(&c, &gid, b).unwrap(), vec![m.id], "第三人读不清 b 欠账");
+        ack_one(&c, &gid, b, m.id, &ck).unwrap();
+        assert!(blocks_pending_as_receiver(&c, &gid, b).unwrap().is_empty(), "b 自读才清");
     }
     #[test]
     fn inv07_normal_level_never_blocks() {
@@ -520,6 +548,111 @@ mod tests {
             )
             .unwrap();
         assert_eq!(n, 0, "stream 绝不写 cursors（D-P2-a）");
+    }
+    // ---- D-READ-c per-成员已读账（F2 新增，TDD 红先）----
+    #[test]
+    fn inv_three_member_read_independence() {
+        // a 发广播 block→b ack：c 欠账仍挂账（b 读不替 c 清）、b 清、a 挂账清（广播=任一他人读即清账）。
+        let (c, gid, inv, ck) = setup();
+        let a = member(&c, &inv, "a", &ck);
+        let b = member(&c, &inv, "b", &ck);
+        let e = member(&c, &inv, "c", &ck);
+        let m = send(&c, a, None, 2, "bcast".into(), &ck).unwrap();
+        ack_one(&c, &gid, b, m.id, &ck).unwrap();
+        assert_eq!(blocks_pending_as_receiver(&c, &gid, e).unwrap(), vec![m.id], "c 未亲读→c 欠账必挂账");
+        assert!(blocks_pending_as_receiver(&c, &gid, b).unwrap().is_empty(), "b 亲读→b 欠账清");
+        assert!(blocks_awaited_as_sender(&c, &gid, a).unwrap().is_empty(), "广播=任一他人读发方清账");
+        ack_one(&c, &gid, e, m.id, &ck).unwrap();
+        assert!(blocks_pending_as_receiver(&c, &gid, e).unwrap().is_empty(), "c 亲读后亦清");
+    }
+    #[test]
+    fn self_msg_never_counts_own_unread() {
+        // bug2 实锤：自发广播不计自己未读；他人消息照常计。
+        let (c, gid, inv, ck) = setup();
+        let a = member(&c, &inv, "a", &ck);
+        let b = member(&c, &inv, "b", &ck);
+        send(&c, a, None, 0, "b1".into(), &ck).unwrap();
+        send(&c, a, None, 0, "b2".into(), &ck).unwrap();
+        assert_eq!(unread_count(&c, &gid, a).unwrap(), 0, "自发不计自己未读");
+        assert_eq!(unread_count(&c, &gid, b).unwrap(), 2, "他人两条照常计");
+        send(&c, b, Some(a), 0, "dm".into(), &ck).unwrap();
+        assert_eq!(unread_count(&c, &gid, a).unwrap(), 1, "只计 b 来的 DM");
+    }
+    #[test]
+    fn sender_ack_does_not_clear_receiver_pending() {
+        // bug1 实锤：a→b DM block，a ack 自己消息不得偷清 b 的欠账；DM 发方挂账须收件人亲读才结。
+        let (c, gid, inv, ck) = setup();
+        let a = member(&c, &inv, "a", &ck);
+        let b = member(&c, &inv, "b", &ck);
+        let m = send(&c, a, Some(b), 2, "block".into(), &ck).unwrap();
+        ack_one(&c, &gid, a, m.id, &ck).unwrap();
+        assert_eq!(blocks_pending_as_receiver(&c, &gid, b).unwrap(), vec![m.id], "发送者 ack 不清接收方账");
+        assert_eq!(unread_count(&c, &gid, b).unwrap(), 1, "b 未读亦不受影响");
+        assert_eq!(blocks_awaited_as_sender(&c, &gid, a).unwrap(), vec![(m.id, Some(b))], "DM 收件人未读发方挂账仍在");
+        ack_one(&c, &gid, b, m.id, &ck).unwrap();
+        assert!(blocks_pending_as_receiver(&c, &gid, b).unwrap().is_empty());
+        assert!(blocks_awaited_as_sender(&c, &gid, a).unwrap().is_empty(), "收件人读=发方账结");
+    }
+    #[test]
+    fn broadcast_block_cleared_by_anyone_read() {
+        // DM 站点的广播对照（承 P1-4 裁定）：任一他人读=发方挂账清；各成员欠账仍 per-成员自己清。
+        let (c, gid, inv, ck) = setup();
+        let a = member(&c, &inv, "a", &ck);
+        let b = member(&c, &inv, "b", &ck);
+        let e = member(&c, &inv, "c", &ck);
+        let m = send(&c, a, None, 2, "bcast".into(), &ck).unwrap();
+        ack_one(&c, &gid, e, m.id, &ck).unwrap();
+        assert!(blocks_awaited_as_sender(&c, &gid, a).unwrap().is_empty(), "广播任一他人读即清发方账");
+        assert_eq!(blocks_pending_as_receiver(&c, &gid, b).unwrap(), vec![m.id], "b 未亲读→欠账仍在");
+        ack_one(&c, &gid, b, m.id, &ck).unwrap();
+        assert!(blocks_pending_as_receiver(&c, &gid, b).unwrap().is_empty());
+        let n: i64 = c
+            .query_row("SELECT COUNT(*) FROM msg_reads WHERE message_id = ?1", [m.id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 2, "两读者各一行 msg_reads");
+    }
+    #[test]
+    fn ack_one_idempotent_no_404_on_repeat() {
+        // 幂等：同成员重复 ack 恒 Ok 且 msg_reads 单行首值；非参与者 ack 仍 404（旧外部行为保持）。
+        let (c, gid, inv, ck) = setup();
+        let a = member(&c, &inv, "a", &ck);
+        let b = member(&c, &inv, "b", &ck);
+        let m = send(&c, a, Some(b), 2, "dm".into(), &ck).unwrap();
+        ck.set(7000);
+        ack_one(&c, &gid, b, m.id, &ck).unwrap();
+        ck.set(8000);
+        ack_one(&c, &gid, b, m.id, &ck).unwrap();
+        let e = member(&c, &inv, "eve", &ck);
+        let err = ack_one(&c, &gid, e, m.id, &ck).unwrap_err();
+        assert_eq!(err.code(), "message_not_found", "非参与者 ack 仍 404");
+        let (n, first): (i64, i64) = c
+            .query_row(
+                "SELECT COUNT(*), MIN(read_at) FROM msg_reads WHERE message_id = ?1 AND member_id = ?2",
+                rusqlite::params![m.id, b],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(n, 1, "重复 ack 不多行");
+        assert_eq!(first, 7000, "首 read_at 不被覆盖");
+    }
+    #[test]
+    fn acked_at_column_frozen_null() {
+        // D-READ-d 冻结：任何 ack 序列都不再写 acked_at 列；MessageOut.acked_at 恒 null。
+        let (c, gid, inv, ck) = setup();
+        let a = member(&c, &inv, "a", &ck);
+        let b = member(&c, &inv, "b", &ck);
+        let m1 = send(&c, a, Some(b), 2, "dm".into(), &ck).unwrap();
+        let m2 = send(&c, b, None, 0, "bcast".into(), &ck).unwrap();
+        ack_one(&c, &gid, b, m1.id, &ck).unwrap();
+        ack_one(&c, &gid, a, m2.id, &ck).unwrap();
+        ack_one(&c, &gid, b, m2.id, &ck).unwrap();
+        let n: i64 = c
+            .query_row("SELECT COUNT(*) FROM messages WHERE acked_at IS NOT NULL", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0, "acked_at 列冻结：无人再写");
+        let got = poll(&c, &gid, b, false, &ck).unwrap();
+        assert!(!got.is_empty());
+        assert!(got.iter().all(|m| m.acked_at.is_none()), "响应面 acked_at 恒 null");
     }
     #[test]
     fn stream_matches_poll_visible_set() {

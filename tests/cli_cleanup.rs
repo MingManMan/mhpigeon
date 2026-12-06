@@ -52,6 +52,44 @@ fn put_msg(path: &std::path::Path, mid: i64, body: &str, level: i64, age_days: i
     m.id
 }
 
+/// 定向/广播消息落库（D2 裁定测试面：per-成员回执账需要 to 参数）。
+fn put_msg_to(path: &std::path::Path, mid: i64, to: Option<i64>, body: &str, level: i64, age_days: i64) -> i64 {
+    let conn = mhpigeon::db::open(path).unwrap();
+    let clock = mhpigeon::clock::MockClock::new(now_ms() as u64);
+    let m = mhpigeon::store::messages::send(&conn, mid, to, level, body.to_string(), &clock).unwrap();
+    if age_days > 0 {
+        conn.execute(
+            "UPDATE messages SET created_at = created_at - ?1 WHERE id = ?2",
+            rusqlite::params![age_days * DAY_MS, m.id],
+        )
+        .unwrap();
+    }
+    drop(conn);
+    m.id
+}
+
+/// store::plan 候选总数（D2 per-成员谓词红绿观察面）。
+fn plan_total(path: &std::path::Path, days: i64) -> u64 {
+    let conn = mhpigeon::db::open(path).unwrap();
+    let p = mhpigeon::store::cleanup::plan(&conn, now_ms() - days * DAY_MS).unwrap();
+    drop(conn);
+    p.total
+}
+
+/// 三人同群 a/b/c（per-成员回执账场景；join 先于发消息，不受 D-READ-b 回填影响）。
+fn seed_group3(path: &std::path::Path, gname: &str) -> (String, [i64; 3]) {
+    let conn = mhpigeon::db::open(path).unwrap();
+    let clock = mhpigeon::clock::MockClock::new(now_ms() as u64);
+    let g = mhpigeon::store::groups::create_group(&conn, gname, &clock).unwrap();
+    let mut ids = [0i64; 3];
+    for (i, n) in ["aa", "bb", "cc"].iter().enumerate() {
+        let (m, _) = mhpigeon::store::members::join(&conn, &g.invite_token, n, "agent", &clock).unwrap();
+        ids[i] = m.id;
+    }
+    drop(conn);
+    (g.id, ids)
+}
+
 fn ack_msg(path: &std::path::Path, gid: &str, mid: i64, msg_id: i64) {
     let conn = mhpigeon::db::open(path).unwrap();
     let clock = mhpigeon::clock::MockClock::new(now_ms() as u64);
@@ -124,8 +162,8 @@ fn out_text(o: &std::process::Output) -> String {
 
 #[test]
 fn cleanup_dry_run_then_yes_mixed_groups_and_orphan() {
-    // 任务 D①+D⑤ 孤儿面：群 A 混合四行（老普通/老 level2 已回执/老 level2 未回执/新普通）
-    // +ghost 孤儿一行 → dry-run 报 3 候选零删除 → --yes 删 3（A 删 2、ghost 删 1）。
+    // 任务 D①+D⑤ 孤儿面 + D2 裁定翻新：solo 群广播 block 目标集（非发送者成员）=空
+    // →vacuous truth 可删（无人欠账=无保护对象）→ 四行三候选+ghost 一候选=合计 4。
     let d = tempfile::tempdir().unwrap();
     let db = d.path().join("live.sqlite");
     let (ga, ma) = seed_group(&db, "alpha", "alice");
@@ -138,34 +176,34 @@ fn cleanup_dry_run_then_yes_mixed_groups_and_orphan() {
     put_orphan(&db, "ghost", ma, "g-old", 10);
     assert_eq!(msg_count(&db), 5, "seed 4+1 孤儿");
 
-    // dry-run：A 候选 2（未回执 block 被 INV14 排除），ghost 候选 1，合计 3。
+    // dry-run：A 候选 3（两旧 block 皆 solo 群空目标可删），ghost 候选 1，合计 4。
     let out = run(&["cleanup", "--db", s(&db), "--days", "9"]);
     assert!(out.status.success(), "dry-run exit: {}", out_text(&out));
     let so = String::from_utf8_lossy(&out.stdout).into_owned();
     let alpha_line = so.lines().find(|l| l.contains(&ga)).unwrap_or_else(|| panic!("无 A 行: {so}"));
-    assert!(alpha_line.contains("候选 2"), "A 候选 2: {alpha_line}");
+    assert!(alpha_line.contains("候选 3"), "A 候选 3: {alpha_line}");
     assert!(alpha_line.contains("alpha"), "A 行带群名: {alpha_line}");
     let ghost_line = so.lines().find(|l| l.contains("ghost")).unwrap_or_else(|| panic!("无 ghost 行: {so}"));
     assert!(ghost_line.contains("候选 1"), "ghost 候选 1: {ghost_line}");
     assert!(!ghost_line.contains("alpha"), "孤儿群 gname 为空（LEFT JOIN 无匹配）: {ghost_line}");
-    assert!(so.lines().any(|l| l.contains("合计") && l.contains('3')), "合计 3: {so}");
+    assert!(so.lines().any(|l| l.contains("合计") && l.contains('4')), "合计 4: {so}");
     assert!(so.contains("--yes"), "提示加 --yes: {so}");
     assert_eq!(msg_count(&db), 5, "dry-run 零删除");
 
-    // --yes：删 3 行，幸存=未回执 block + 新消息；ghost 清零。
+    // --yes：删 4 行，幸存=新消息（solo 群 block 空目标=可删，D2 裁定）。
     let out = run(&["cleanup", "--db", s(&db), "--days", "9", "--yes"]);
     assert!(out.status.success(), "--yes exit: {}", out_text(&out));
-    assert_eq!(msg_count(&db), 2, "5-3=2 幸存");
-    assert_eq!(bodies(&db), vec!["a-blk-open", "a-new"], "幸存=未回执 block+新消息（行级对账）");
+    assert_eq!(msg_count(&db), 1, "5-4=1 幸存");
+    assert_eq!(bodies(&db), vec!["a-new"], "幸存=新消息（solo 群 block 空目标不再受 INV14 保护）");
 }
 
 #[test]
 fn inv14_cleanup_preserves_unacked_blocks_and_cursors() {
     // INV14 立牌守护：cursors 逐行 dump 前后全等（含位点指向已删行的场景）；
-    // 未回执 level2 幸存；删后 poll/unread 与删前一致（INV01 位点比较不依赖行存在）。
+    // DM 未读 block（收件人 bob 未读，D2 裁定保护对象实名化）幸存；删后 poll/unread 不变。
     let d = tempfile::tempdir().unwrap();
     let db = d.path().join("live.sqlite");
-    let (ga, ma) = seed_group(&db, "alpha", "alice");
+    let (ga, [ma, mb, _mc]) = seed_group3(&db, "alpha");
     // 位点先推进到 old1（AUTOINCREMENT id=1），purge 删掉 old1 后 cursors.last=1 指已删行。
     let _old1 = put_msg(&db, ma, "old1", 0, 0);
     {
@@ -175,7 +213,7 @@ fn inv14_cleanup_preserves_unacked_blocks_and_cursors() {
         assert_eq!(got.len(), 1, "ack 轮取到 old1");
         drop(conn);
     }
-    put_msg(&db, ma, "blk-open", 2, 10);
+    put_msg_to(&db, ma, Some(mb), "blk-open", 2, 10);
     put_msg(&db, ma, "fresh", 0, 0);
     {
         // old1 造旧（可删候选）——poll 位点已推进不受 UPDATE 影响。
@@ -192,7 +230,8 @@ fn inv14_cleanup_preserves_unacked_blocks_and_cursors() {
     assert_eq!(dump_before, format!("{ma}|{ga}|1"), "前置：位点=1（指向将删行）");
     let (poll_before, unread_before) = read_state(&db, &ga, ma);
     assert_eq!(poll_before, vec!["blk-open", "fresh"]);
-    assert_eq!(unread_before, 2);
+    // 翻新（D-READ-c②）：solo 群两行皆 ma 自发→排自发 unread=0（原 2=自发计入的 bug2 口径）。
+    assert_eq!(unread_before, 0);
 
     let out = run(&["cleanup", "--db", s(&db), "--days", "9", "--yes"]);
     assert!(out.status.success(), "--yes exit: {}", out_text(&out));
@@ -203,8 +242,14 @@ fn inv14_cleanup_preserves_unacked_blocks_and_cursors() {
     assert_eq!(unread_after, unread_before, "删后 unread 不变");
     assert_eq!(bodies(&db), vec!["blk-open", "fresh"], "未回执 level2 幸存+新消息幸存");
     let conn = mhpigeon::db::open(&db).unwrap();
+    // 口径翻新（D2 裁定）：DM 未回执=收件人本人无 msg_reads 行（与 candidate_where ELSE 支同形）。
     let open_blocks: i64 = conn
-        .query_row("SELECT COUNT(*) FROM messages WHERE level = 2 AND acked_at IS NULL", [], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM messages m WHERE m.level = 2 AND m.to_member_id IS NOT NULL AND NOT EXISTS \
+             (SELECT 1 FROM msg_reads r WHERE r.message_id = m.id AND r.member_id = m.to_member_id)",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     drop(conn);
     assert_eq!(open_blocks, 1, "INV14 谓词面：未回执 block 恰存 1");
@@ -310,4 +355,36 @@ fn cleanup_audit_row_per_group_and_zero_skip() {
     let rg = cleans.iter().find(|r| r.gid == "ghost").expect("ghost 行");
     assert_eq!(rg.detail["deleted"], serde_json::json!(1), "ghost 删 1: {:?}", rg.detail);
     assert!(!cleans.iter().any(|r| r.gid == gb), "0 删群 B 不得有 cleanup 行");
+}
+
+#[test]
+fn inv14_broadcast_deleteable_only_after_all_others_read() {
+    // D2 裁定：广播 block 全员目标（非发送者）读过才可删——一人读不得殃及他人欠账。
+    let d = tempfile::tempdir().unwrap();
+    let db = d.path().join("live.sqlite");
+    let (g, [a, b, c]) = seed_group3(&db, "tri");
+    let blk = put_msg_to(&db, a, None, "tri-blk", 2, 10);
+    assert_eq!(plan_total(&db, 9), 0, "b/c 皆未读→不可删");
+    ack_msg(&db, &g, b, blk);
+    assert_eq!(plan_total(&db, 9), 0, "仅 b 读、c 未读→仍不可删");
+    ack_msg(&db, &g, a, blk);
+    assert_eq!(plan_total(&db, 9), 0, "发送者自读不抵 c 的缺行");
+    ack_msg(&db, &g, c, blk);
+    assert_eq!(plan_total(&db, 9), 1, "非发送者全员读过→可删");
+    let out = run(&["cleanup", "--db", s(&db), "--days", "9", "--yes"]);
+    assert!(out.status.success(), "--yes exit: {}", out_text(&out));
+    assert_eq!(msg_count(&db), 0, "--yes 实删");
+}
+
+#[test]
+fn inv14_dm_deleteable_only_after_receiver_read() {
+    // D2 裁定：DM block 仅收件人本人的读账算数（发送者自读/第三人皆不清，mini bug1 同源洞）。
+    let d = tempfile::tempdir().unwrap();
+    let db = d.path().join("live.sqlite");
+    let (g, [a, b, _c]) = seed_group3(&db, "dm3");
+    let dm = put_msg_to(&db, a, Some(b), "dm-blk", 2, 10);
+    ack_msg(&db, &g, a, dm);
+    assert_eq!(plan_total(&db, 9), 0, "发送者自读≠清账");
+    ack_msg(&db, &g, b, dm);
+    assert_eq!(plan_total(&db, 9), 1, "收件人读过→可删（第三人 c 无关）");
 }

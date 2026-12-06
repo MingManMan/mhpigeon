@@ -90,6 +90,16 @@ fn unknown_path_404() {
     assert_eq!(s, 404);
 }
 
+/// F3/D-READ-e 防漏绑源码断言：成员页「对方未读」改绑 status 新字段 + stream 首轮
+/// autoAck 豁免标志，两串缺一即红（IDS[37] 契约不动，无新 id）。
+#[test]
+fn static_has_reads_rebind_markers() {
+    let app = TestApp::start();
+    let (_, _, body, _) = get(&app, "/");
+    assert!(body.contains("my_unread_by_them"), "「对方未读」未改绑 status 新字段");
+    assert!(body.contains("firstRound"), "startStream 缺首轮 autoAck 豁免标志 firstRound");
+}
+
 #[test]
 fn static_has_no_external_resources() {
     let app = TestApp::start();

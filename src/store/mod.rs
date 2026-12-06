@@ -7,6 +7,7 @@ pub mod members;
 pub mod messages;
 pub mod notify;
 pub mod progress;
+pub mod reads;
 pub mod resources;
 pub mod windows;
 

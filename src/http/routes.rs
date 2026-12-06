@@ -366,7 +366,7 @@ pub async fn status(
         let lease = crate::store::leases::held_by(&db, &ctx.gid, m.id, &*state.clock)?;
         // INV07：该成员作为接收者的 block 欠账——同款 N+1，请求者视角看全组欠账。
         let pending_blocks = crate::store::messages::blocks_pending_as_receiver(&db, &ctx.gid, m.id)?;
-        arr.push(json!({
+        let mut row = json!({
             "id": m.id,
             "name": m.name,
             "kind": m.kind,
@@ -376,7 +376,21 @@ pub async fn status(
             "watching": lease.is_some(),
             "watch_holder": lease.as_ref().map(|l| l.holder_id.clone()),
             "pending_blocks": pending_blocks,
-        }));
+        });
+        // D-READ-e（B 裁定终形）：他人行加 my_unread_by_them=我发的、对方**可见**且无
+        // msg_reads 行的条数——可见性过滤 `(to IS NULL OR to=them)` 排除他人间 DM，
+        // 根治新成员/局外成员"不可见却永久挂账且无法 ack"死账（与 D-READ-b 回填域统一）。
+        if m.id != ctx.member_id {
+            let mu: i64 = db.query_row(
+                "SELECT COUNT(*) FROM messages m WHERE m.group_id=?1 AND m.from_member_id=?2 \
+                 AND (m.to_member_id IS NULL OR m.to_member_id = ?3) AND NOT EXISTS \
+                 (SELECT 1 FROM msg_reads r WHERE r.message_id=m.id AND r.member_id=?3)",
+                rusqlite::params![&ctx.gid, ctx.member_id, m.id],
+                |r| r.get(0),
+            )?;
+            row["my_unread_by_them"] = json!(mu);
+        }
+        arr.push(row);
     }
     Ok(Json(json!({ "group_id": ctx.gid, "members": arr, "awaiting_reply": awaiting })))
 }

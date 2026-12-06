@@ -14,6 +14,7 @@
 ## 不变量（每条有命名测试，改读路径前先读 INVARIANTS.md）
 - **INV01 位点单调**：poll 消费位点只进不退（UPSERT MAX 语义）；`acks` 回执不推进位点；`?ack` 仅认 true/false 其余 400。
 - **INV02 DM 仅参与方可见**：`to_member_id IS NULL OR to_member_id=?m OR from_member_id=?m` 谓词**全形五处逐字一致**（poll/stream/ack_one/unread_count/blocks_pending_as_receiver，均在 store/messages.rs），改一处必同步。
+- **INV07 per-成员回执（0.4.2 起）**：回执单一事实源=`msg_reads(member_id,message_id)`；消息行 `acked_at` 列**冻结恒 null**（D-READ-d，勿删列勿复用勿断言）；「对方未读」=我发∧对方可见∧对方无读行（B 裁定：不可见不挂账）；改账目口径前先读 INVARIANTS.md INV07/INV14 行。
 - **INV10 webhook 至少一次**：入队与 send 同锁段原子；投递失败指数退避至多 5 次→dead 终态；`GET notify/outbox` 可观测。
 - **INV11 stream 永不触碰消费位点**：stream 全程零 cursors 写入（纯 SELECT），与 poll 互不干扰。
 - **INV12 admin_token write-only**：任何 GET 回显 `***`/null、审计 detail 只记 `{"key","changed":true}`、明文绝不落库外泄面。

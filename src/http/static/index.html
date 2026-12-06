@@ -579,8 +579,10 @@ function renderMembers() {
   var kd = document.createElement('span'); kd.className = 'kd'; kd.textContent = m.kind;
   var tail = document.createElement('span'); tail.className = 'tail';
   var bits = [];
-  // 本人行 unread=我未回执数（autoAck 后只剩 block=账未还，仍算待办）；他人行=「对方未读」=该成员尚未 ack 的消息数（你消息被读了没）
-  if (m.unread) bits.push(t(m.id === cur.member_id ? 'unread' : 'unread_them') + ' ' + m.unread);
+  // 本人行 unread=我未回执数（autoAck 后只剩 block=账未还，仍算待办）；他人行=「对方未读」绑 status my_unread_by_them
+  // =我发的他没读（D-READ-e 修 bug4：旧绑 m.unread=对方自己的未读账，方向错）；min 0 防御旧服务端缺字段
+  if (m.id === cur.member_id) { if (m.unread) bits.push(t('unread') + ' ' + m.unread); }
+  else { var mu = Math.max(0, m.my_unread_by_them || 0); if (mu) bits.push(t('unread_them') + ' ' + mu); }
   if (m.watching) bits.push(t('watching'));
   // status 语义指针：行 pending_blocks=该成员待 ack 的 level2（INV07 收方）；top-level awaiting_reply=我发未回收，按 to 计数（INV07 发方）
   if (m.id !== cur.member_id) {
@@ -633,25 +635,31 @@ function renderToSel() {
  if (prev && prev !== sel.value) sel.value = prev;
 }
 // 读即 ack（用户验收实报修复）：stream 渲染后非 block(level<2) fire-and-forget ack，失败即丢不重试（小概率丢 ack 可接受，DECISIONS 立牌）；
-// level=2 绝不自动 ack（红条挂账必须人工回执，P1 纪律）；自发不 ack（后端可命中但语义为空）。INV02 谓词保证 stream 可见消息本人必可 ack；ack 端点只写 acked_at 不碰 cursors=INV11 不变。
+// level=2 绝不自动 ack（红条挂账必须人工回执，P1 纪律）；自发不 ack（后端可命中但语义为空）。INV02 谓词保证 stream 可见消息本人必可 ack；ack 端点只写 msg_reads 不碰 cursors=INV11 不变。
 function autoAck(m) {
  if (!cur || m.level >= 2 || m.from_member_id === cur.member_id) return;
  api('/v1/groups/' + encodeURIComponent(cur.gid) + '/acks',
   { method: 'POST', body: { message_id: m.id } }).catch(function () {});
 }
+// D-READ-e 首轮豁免标志（模块级，startStream 每次重启置回 true）：after=0 全量回放批只渲染
+// 不 autoAck——修新端连上静默清全组历史之洞；空批不消耗豁免（首轮可能回空，等首个非空批）。
+var firstRound = true;
 async function startStream() {
  var gen = ++streamGen, g = cur, after = 0, first = true;
+ firstRound = true;
  while (gen === streamGen && cur === g) {
   try {
    var v = await api('/v1/groups/' + encodeURIComponent(g.gid) + '/stream?after=' + after +
     '&timeout=' + (first ? 1 : 25));
    if (gen !== streamGen || cur !== g) return;
    var firstBatch = first; first = false;
-   (v && v.messages || []).forEach(function (m) {
+   var batch = (v && v.messages) || [];
+   batch.forEach(function (m) {
     if (m.id > after) after = m.id;
     appendMsg(m);
-    autoAck(m);
+    if (!firstRound) autoAck(m);
    });
+   if (firstRound && batch.length) firstRound = false;
    // 空态：首批处理后流内无 .msg → 显示 empty-note；后续 appendMsg 即隐藏
    if (firstBatch && !$('msg-stream').querySelector('.msg')) $('empty-note').hidden = false;
   } catch (e) {

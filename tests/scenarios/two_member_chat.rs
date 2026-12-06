@@ -54,13 +54,13 @@ fn full_acceptance_scenario() {
         Some(json!({"message_id": mid})), Some(b.clone()));
     assert_eq!(s, 200);
     // b 拉取这条（先位点推进跳过已收？blk 是新消息 b 还没 poll 过）
-    // 注：acks 不推进位点（回执≠消费），poll 应仍见且 acked_at 已置
-    // ——本步用 ack=false 变体验证：
+    // 注：acks 不推进位点（回执≠消费），poll 应仍见；acked_at 列冻结恒 null（D-READ-d），
+    // ack 事实在 msg_reads（per-成员账，D-READ-c①）。
     let (s2, v2) = app.req("GET", &format!("/v1/groups/{gid}/messages?ack=false"), None, Some(b.clone()));
     assert_eq!(s2, 200);
     let blk_seen = v2["messages"].as_array().unwrap().iter()
         .find(|m| m["id"] == mid).expect("ack 后消息应仍可拉取");
-    assert!(blk_seen["acked_at"].is_number(), "acked_at 应已置");
+    assert!(blk_seen["acked_at"].is_null(), "acked_at 列冻结恒 null（D-READ-d）");
     // 7 鉴权负面：假 secret 401；缺头 401
     let (s, _) = app.req("GET", &format!("/v1/groups/{gid}/messages"), None, Some((a.0, "bogus".into())));
     assert_eq!(s, 401);
