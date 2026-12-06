@@ -26,3 +26,6 @@
 - 2026-12-06 | 埋点失败=整体 500 | 主操作成功但审计写失败经 `?` 上抛 500：宁过报不漏报；单库同 sqlite 文件，主操作能成审计基本也能成 | P1-5
 - 2026-12-06 | poll/watch 不审计；lease 409 被拒不审计 | 高频轮询审计=噪音淹没信号；被拒操作没有发生动作，不留痕（动作痕语义="真发生过的事"）| P1-5
 - 2026-12-06 | ack detail mode 现只有 "one" | 单条 ack 端点唯一写路径；"all" 为批量回执预留值（当前无端点产生）| P1-5
+- 2026-12-06 | /locks 路由名 ↔ resources 表 | 对外语义=锁位/授权槽（"抢位/放位"动线），表名=resources（账本实体）——同一事物的两个视角；路由挂 MemberCtx 组域（/v1/groups/{gid}/locks*），非登记人连查询释放语义都拿不到（403/404 分离见 INV06）。出参 Resource 键名沿用表义列名（member_id 非 owner_id）；表无登记时刻列故响应无 registered_at（store register 的 clock 参数暂留未用，与 leases 签名对称、预留加列扩展）| P1-6
+- 2026-12-06 | resource_register 审计 detail 含 value | value=资源标识符（设备名/钥匙编号），非消息正文——"detail 永不含消息正文"红线不禁止业务键；记 {id,type,value} 供事后追责"当时谁占了哪台设备"；release 只记 {id}（行内已可回溯）；被拒 409/403/404 不留痕（承 P1-5 "被拒不审计"律）| P1-6
+- 2026-12-06 | MemberCtx Path 提取改命名字段结构体 | 原 Path::<String> 仅单参数路由可提，双参数路由（/locks/{id}/release）会拒绝；改内嵌 `struct GidPath{gid}`（serde 忽略未知键）→ 全部组域路由通用；handler 取路径 id 用 String+手工 parse（非数字→400 bad_request 走 ApiError，不用 Path<i64> 默认 rejection 422 旁路错误契约）| P1-6

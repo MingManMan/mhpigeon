@@ -11,6 +11,10 @@ pub enum ApiError {
     KindInvalid,
     LeaseHeld,
     SlotTaken,
+    /// 越权操作（INV06：资源释放唯一入口=登记人本人，他人 403）。
+    Forbidden,
+    /// 资源不存在/gid 不符/已释放（INV06，统一 404 不分泄漏细分）。
+    ResourceNotFound,
     RateLimited,
     MessageTooLarge,
     BadRequest,
@@ -33,6 +37,8 @@ impl ApiError {
             Self::KindInvalid => "kind_invalid",
             Self::LeaseHeld => "lease_held",
             Self::SlotTaken => "slot_taken",
+            Self::Forbidden => "forbidden",
+            Self::ResourceNotFound => "resource_not_found",
             Self::RateLimited => "rate_limited",
             Self::MessageTooLarge => "message_too_large",
             Self::BadRequest => "bad_request",
@@ -46,7 +52,9 @@ impl ApiError {
             Self::MemberSecretInvalid | Self::InviteInvalid => 401,
             Self::AdminUnauthorized => 401,
             Self::AdminNotConfigured => 503,
-            Self::GroupNotFound | Self::MemberNotFound | Self::MessageNotFound => 404,
+            Self::GroupNotFound | Self::MemberNotFound | Self::MessageNotFound
+            | Self::ResourceNotFound => 404,
+            Self::Forbidden => 403,
             Self::NameTaken | Self::LeaseHeld | Self::SlotTaken => 409,
             Self::RateLimited => 429,
             Self::MessageTooLarge | Self::KindInvalid | Self::BadRequest => 400,
@@ -90,6 +98,8 @@ mod tests {
         assert_eq!(ApiError::Db("x".into()).code(), "db_error");
         assert_eq!(ApiError::AdminNotConfigured.code(), "admin_not_configured");
         assert_eq!(ApiError::AdminUnauthorized.code(), "admin_unauthorized");
+        assert_eq!(ApiError::Forbidden.code(), "forbidden");
+        assert_eq!(ApiError::ResourceNotFound.code(), "resource_not_found");
     }
     #[test]
     fn status_mapping() {
@@ -109,5 +119,7 @@ mod tests {
         assert_eq!(ApiError::Db("x".into()).status(), 500);
         assert_eq!(ApiError::AdminNotConfigured.status(), 503);
         assert_eq!(ApiError::AdminUnauthorized.status(), 401);
+        assert_eq!(ApiError::Forbidden.status(), 403);
+        assert_eq!(ApiError::ResourceNotFound.status(), 404);
     }
 }

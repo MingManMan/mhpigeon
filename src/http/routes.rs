@@ -1,10 +1,10 @@
-//! 11 个 handler：全部 Json 进出；DB 一律经 `state.db.lock().await`（单写者 by design）。
+//! 14 个 handler：全部 Json 进出；DB 一律经 `state.db.lock().await`（单写者 by design）。
 //! 例外：watch 长轮询按轮次取锁（每轮 lock→poll→drop→sleep），绝不持锁跨 sleep。
 //! store 错误经 ApiError 的 IntoResponse 自动输出 {"error": code}。
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -333,4 +333,81 @@ pub async fn audit_list(
         json!({"limit": limit}),
     )?;
     Ok(Json(json!({ "entries": entries })))
+}
+
+/// P1-6 资源登记请求体：{"type":str,"value":str,"note"?:str}。type 是关键字故 r#type。
+#[derive(Deserialize)]
+pub struct LockReq {
+    pub r#type: String,
+    pub value: String,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// 释放端点路径参数：只声明 id 字段（serde 忽略 gid——组归属校验在 store 里做）。
+/// 用 String 再手工 parse 而非 Path<i64>：非数字须走 ApiError → 400 bad_request
+/// （axum 默认 rejection 不过我们的错误契约）。
+#[derive(Deserialize)]
+pub struct LockPath {
+    id: String,
+}
+
+/// POST /v1/groups/{gid}/locks（P1-6 INV06）：登记实物资源，同键活跃即 409。
+/// 成功留痕 detail={id,type,value}——value 是资源标识符非消息正文，可入审计
+/// （裁定见 DECISIONS）；400/409 被拒经 `?` 早返回，与 lease 同律不留痕。
+pub async fn lock_register(
+    State(state): State<Arc<AppState>>,
+    ctx: MemberCtx,
+    Json(req): Json<LockReq>,
+) -> ApiResult<Json<crate::store::resources::Resource>> {
+    let db = state.db.lock().await;
+    let res = crate::store::resources::register(
+        &db,
+        &ctx.gid,
+        ctx.member_id,
+        &req.r#type,
+        &req.value,
+        req.note.as_deref(),
+        &*state.clock,
+    )?;
+    crate::store::audit::record(
+        &db,
+        &*state.clock,
+        &ctx.gid,
+        Some(ctx.member_id),
+        crate::store::audit::action::RESOURCE_REGISTER,
+        json!({"id": res.id, "type": res.rtype, "value": res.rvalue}),
+    )?;
+    Ok(Json(res))
+}
+
+/// GET /v1/groups/{gid}/locks：活跃资源清单（released_at IS NULL，id 升序）。
+pub async fn lock_list(
+    State(state): State<Arc<AppState>>,
+    ctx: MemberCtx,
+) -> ApiResult<Json<Value>> {
+    let db = state.db.lock().await;
+    let resources = crate::store::resources::list(&db, &ctx.gid)?;
+    Ok(Json(json!({ "resources": resources })))
+}
+
+/// POST /v1/groups/{gid}/locks/{id}/release（P1-6 INV06）：释放唯一入口=登记人本人。
+/// 404（不存在/gid 不符/已释放）与 403（非本人）被拒不留痕；成功留痕 {id}，响应 {}。
+pub async fn lock_release(
+    State(state): State<Arc<AppState>>,
+    ctx: MemberCtx,
+    Path(p): Path<LockPath>,
+) -> ApiResult<Json<Value>> {
+    let id: i64 = p.id.parse().map_err(|_| ApiError::BadRequest)?;
+    let db = state.db.lock().await;
+    crate::store::resources::release(&db, &ctx.gid, id, ctx.member_id, &*state.clock)?;
+    crate::store::audit::record(
+        &db,
+        &*state.clock,
+        &ctx.gid,
+        Some(ctx.member_id),
+        crate::store::audit::action::RESOURCE_RELEASE,
+        json!({"id": id}),
+    )?;
+    Ok(Json(json!({})))
 }

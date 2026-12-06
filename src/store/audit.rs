@@ -24,6 +24,8 @@ pub mod action {
     pub const ACK: &str = "ack";
     pub const LEASE_ACQUIRE: &str = "lease_acquire";
     pub const LEASE_RELEASE: &str = "lease_release";
+    pub const RESOURCE_REGISTER: &str = "resource_register";
+    pub const RESOURCE_RELEASE: &str = "resource_release";
     pub const AUDIT_READ: &str = "audit_read";
     /// 全集清单——新增埋点动作必须同时进这里，评审对照此表核对。
     pub const ALL: &[&str] = &[
@@ -33,6 +35,8 @@ pub mod action {
         ACK,
         LEASE_ACQUIRE,
         LEASE_RELEASE,
+        RESOURCE_REGISTER,
+        RESOURCE_RELEASE,
         AUDIT_READ,
     ];
 }

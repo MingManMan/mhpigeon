@@ -4,6 +4,7 @@ pub mod groups;
 pub mod leases;
 pub mod members;
 pub mod messages;
+pub mod resources;
 
 /// 读 settings 表整数值；键不存在返回 0。
 pub(crate) fn setting_i64(conn: &rusqlite::Connection, key: &str) -> i64 {
