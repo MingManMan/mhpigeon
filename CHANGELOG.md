@@ -1,6 +1,15 @@
 # 变更日志
 格式遵循 Keep a Changelog；版本遵循 SemVer（`/v1` API 前缀自 P3 起绑定 major）。
 
+## [0.4.2] - 2026-12-06
+per-成员已读重构（外部黑盒验收驱动，根治"已读三连 bug"）：
+- **msg_reads 表（F1 f43e87c，D-READ-a/b）**：005 迁移（schema v5）建 `msg_reads(member_id,message_id)` 回执单一事实源；消息行 `acked_at` 列**冻结恒 null**（D-READ-d：勿删勿复用勿断言）；join 事务内回填历史默认已读=新人未读从入群起算（D-READ-b，`unchecked_transaction` 保原子）
+- **四读路径 per-成员化（F2 bdb2d5b+770cdbc，D-READ-c）**：`ack_one` 两步法保 404 行为、`unread_count` 排自发+NOT EXISTS 读行、`blocks_pending` 本人行才算数、`blocks_awaited` CASE 分 DM 收件人行|广播任一他人行；**INV07 重立**为 per-成员回执语义；cleanup INV14 谓词同步迁移（广播需全部非发送者读过才可删=B 裁定，防"A 读后清理删掉 B 欠账"）
+- **可观测面与 GUI（F3 0527ea5+bb530cd，D-READ-e）**：status 他人行新增 `my_unread_by_them`（我发∧对方可见∧对方无读行——"不可见不挂账"B 裁定）；GUI「对方未读」重绑该字段+stream 首轮豁免（升级不误清历史欠账）；计数 SQL 含 INV02 可见性过滤（他人间 DM 不给局外成员死账）
+- **外部黑盒验收（真实交付）**：Windows 节点 mini 的 T3 脚本（18 断言纯 HTTP 面，v1 对旧服务端钉出 14P/4F FAIL 证据）对新版重跑 **18/18 PASS**（collab 群消息 #75 交付；控制者以 DB 只读交叉验证 msg_reads 独立行/回填痕迹/C 组账目后采纳）；脚本与终卷归档 `tests/external/`
+- 治理：DECISIONS 三条勘误（控制者上下文记忆污染事故 #1/#2/#3）及新纪律——**报告只发落盘后+防伪三件套；收口动作前独立原始数据核对；"交付已收到"须附逐字查询证据、"执行活动"≠"交卷"**
+- 测试 168 → **185 全绿**（+17：msg_reads 单元/三人独立/自发不计/第三人偷清回归/广播任一读清/幂等 404 保形/迁移/清理谓词/status 字段/GUI 契约）
+
 ## [0.4.1] - 2026-12-06
 GUI 热修三连（tag v0.4.1，人工验收反馈驱动）：
 - **自动已读回执**（abe0311→merge ba27d26）：GUI 经 stream 收到普通消息即后台静默 POST acks（level≥2 与自发消息除外——block 必须人工销账）；修复"界面已显示、对方未读永远挂着"的体验断裂（stream 零位点设计 × 旧未读语义的缝隙，DECISIONS）
