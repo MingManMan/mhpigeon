@@ -165,6 +165,47 @@ pub fn unread_count(
     )
 }
 
+/// INV07 发方视角：我发出的、level=2、尚未回执（acked_at 全局单点）的消息。
+/// 广播(to NULL)也在内，to=None。"与我相关"谓词取 INV02 三谓词的自发支 `from_member_id = ?m`
+/// （列名/形制与三谓词逐字同源，第四处）。无 acked_at 之外的时间条件；ORDER BY id 确定性。
+pub fn blocks_awaited_as_sender(
+    conn: &rusqlite::Connection,
+    gid: &str,
+    member_id: i64,
+) -> ApiResult<Vec<(i64, Option<i64>)>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, to_member_id FROM messages \
+         WHERE group_id = ?1 AND level = 2 AND acked_at IS NULL \
+           AND from_member_id = ?2 \
+         ORDER BY id ASC",
+    )?;
+    let rows: Vec<(i64, Option<i64>)> = stmt
+        .query_map(rusqlite::params![gid, member_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
+/// INV07 收方视角：发给我（含广播）、level=2、未闭环、且不是我自发的。
+/// 可见性复刻 INV02 谓词逐字原形（第五处），外加 `from_member_id != ?2` 显式排除自发
+/// （防自己给自己造的 block 挂账）。无 acked_at 之外的时间条件；ORDER BY id 确定性。
+pub fn blocks_pending_as_receiver(
+    conn: &rusqlite::Connection,
+    gid: &str,
+    member_id: i64,
+) -> ApiResult<Vec<i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT id FROM messages \
+         WHERE group_id = ?1 AND level = 2 AND acked_at IS NULL \
+           AND (to_member_id IS NULL OR to_member_id = ?2 OR from_member_id = ?2) \
+           AND from_member_id != ?2 \
+         ORDER BY id ASC",
+    )?;
+    let rows: Vec<i64> = stmt
+        .query_map(rusqlite::params![gid, member_id], |r| r.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -283,5 +324,45 @@ mod tests {
         assert_eq!(unread_count(&c, &gid, b).unwrap(), 1);
         ack_one(&c, &gid, b, m.id, &ck).unwrap();
         assert_eq!(unread_count(&c, &gid, b).unwrap(), 0);
+    }
+    #[test]
+    fn inv07_block_chain_closes_on_ack() {
+        let (c, gid, inv, ck) = setup();
+        let a = member(&c, &inv, "a", &ck);
+        let b = member(&c, &inv, "b", &ck);
+        let m = send(&c, a, Some(b), 2, "block".into(), &ck).unwrap();
+        assert_eq!(blocks_awaited_as_sender(&c, &gid, a).unwrap(), vec![(m.id, Some(b))]);
+        assert_eq!(blocks_pending_as_receiver(&c, &gid, b).unwrap(), vec![m.id]);
+        assert!(blocks_pending_as_receiver(&c, &gid, a).unwrap().is_empty(), "自发 block 不得给自己挂账");
+        assert!(blocks_awaited_as_sender(&c, &gid, b).unwrap().is_empty(), "b 没发过消息");
+        ack_one(&c, &gid, b, m.id, &ck).unwrap();
+        assert!(blocks_awaited_as_sender(&c, &gid, a).unwrap().is_empty(), "ack 后发方挂账清空");
+        assert!(blocks_pending_as_receiver(&c, &gid, b).unwrap().is_empty(), "ack 后收方欠账清空");
+        assert!(blocks_pending_as_receiver(&c, &gid, a).unwrap().is_empty());
+    }
+    #[test]
+    fn inv07_broadcast_block_closes_on_any_ack() {
+        let (c, gid, inv, ck) = setup();
+        let a = member(&c, &inv, "a", &ck);
+        let b = member(&c, &inv, "b", &ck);
+        let e = member(&c, &inv, "c", &ck);
+        let m = send(&c, a, None, 2, "bcast block".into(), &ck).unwrap();
+        assert_eq!(blocks_awaited_as_sender(&c, &gid, a).unwrap(), vec![(m.id, None)]);
+        assert_eq!(blocks_pending_as_receiver(&c, &gid, b).unwrap(), vec![m.id]);
+        // 另一成员 c ack → acked_at 全局单点闭环，发方挂账与 b 的欠账同时消失
+        ack_one(&c, &gid, e, m.id, &ck).unwrap();
+        assert!(blocks_awaited_as_sender(&c, &gid, a).unwrap().is_empty(), "广播 block 任何人 ack 即闭环");
+        assert!(blocks_pending_as_receiver(&c, &gid, b).unwrap().is_empty());
+    }
+    #[test]
+    fn inv07_normal_level_never_blocks() {
+        let (c, gid, inv, ck) = setup();
+        let a = member(&c, &inv, "a", &ck);
+        let b = member(&c, &inv, "b", &ck);
+        send(&c, a, Some(b), 1, "normal dm".into(), &ck).unwrap();
+        send(&c, a, None, 1, "normal bcast".into(), &ck).unwrap();
+        send(&c, a, None, 0, "default level".into(), &ck).unwrap();
+        assert!(blocks_awaited_as_sender(&c, &gid, a).unwrap().is_empty(), "level!=2 永不入发方挂账");
+        assert!(blocks_pending_as_receiver(&c, &gid, b).unwrap().is_empty(), "level!=2 永不入收方欠账");
     }
 }

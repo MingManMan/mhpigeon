@@ -34,7 +34,7 @@ VM=node2 ./vrun.sh           # 换 VM
 | POST | `/v1/groups/{gid}/messages` | 发信 `{body, to?, level?}` | 成员 |
 | GET | `/v1/groups/{gid}/messages` | 拉信 `?ack=true|false`（默认 true 推进位点；DM 仅参与方可见） | 成员 |
 | POST | `/v1/groups/{gid}/acks` | 单条回执 `{message_id}`（不推进位点） | 成员 |
-| GET | `/v1/groups/{gid}/status` | 成员/在线/未读 + `last_seen`/`watching`/`watch_holder` | 成员 |
+| GET | `/v1/groups/{gid}/status` | 成员/在线/未读 + `last_seen`/`watching`/`watch_holder` + `pending_blocks`（每成员欠账）；顶层 `awaiting_reply`（我发出未闭环的 block：`[{msg_id,to}]`） | 成员 |
 | POST | `/v1/groups/{gid}/lease` | 取 watch 租约 `{holder_id, ttl_ms?}` → `{expires_at}`；他人活跃持有→409 | 成员 |
 | POST | `/v1/groups/{gid}/lease/release` | 释放租约 `{holder_id}`（非持有者→409，已过期→幂等 200） | 成员 |
 | GET | `/v1/groups/{gid}/watch` | 长轮询收信 `?holder=<必填>&timeout=<秒，缺省20，clamp 0.05..60>` → `{messages}`；持租约排队（他 holder 在场→409），等满预算空手回 `[]` | 成员 |

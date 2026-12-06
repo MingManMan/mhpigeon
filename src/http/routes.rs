@@ -202,11 +202,18 @@ pub async fn status(
     // 心跳已在 require_member 完成（鉴权即活动）。
     let db = state.db.lock().await;
     let now_ms = state.clock.now_ms() as i64;
+    // INV07：请求者自己的 block 挂账（我发出未闭环），与每成员欠账共用本次锁。
+    let awaiting = crate::store::messages::blocks_awaited_as_sender(&db, &ctx.gid, ctx.member_id)?
+        .into_iter()
+        .map(|(id, to)| json!({ "msg_id": id, "to": to }))
+        .collect::<Vec<_>>();
     let mut arr = Vec::new();
     for m in crate::store::members::list_members(&db, &ctx.gid)? {
         let unread = crate::store::messages::unread_count(&db, &ctx.gid, m.id)?;
         // N+1 查询（成员数十级）by design，不优化成 JOIN；复用同一次 db.lock()。
         let lease = crate::store::leases::held_by(&db, &ctx.gid, m.id, &*state.clock)?;
+        // INV07：该成员作为接收者的 block 欠账——同款 N+1，请求者视角看全组欠账。
+        let pending_blocks = crate::store::messages::blocks_pending_as_receiver(&db, &ctx.gid, m.id)?;
         arr.push(json!({
             "id": m.id,
             "name": m.name,
@@ -216,7 +223,8 @@ pub async fn status(
             "last_seen": m.last_seen_at,
             "watching": lease.is_some(),
             "watch_holder": lease.as_ref().map(|l| l.holder_id.clone()),
+            "pending_blocks": pending_blocks,
         }));
     }
-    Ok(Json(json!({ "group_id": ctx.gid, "members": arr })))
+    Ok(Json(json!({ "group_id": ctx.gid, "members": arr, "awaiting_reply": awaiting })))
 }

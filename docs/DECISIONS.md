@@ -18,3 +18,5 @@
 - 2026-12-06 | join 即心跳 | join 的 INSERT 同写 last_seen_at=now（入群即声明在线）；返回结构体 last_seen_at 字段仍 None（既有 store 单测不受影响）| P1-3 红测试 status_shows_watching_and_last_seen 断言语义，控制者批准，store 最小改动一行
 - 2026-12-06 | watch 长轮询语义 | 进 loop 前取 watch 租约 TTL=max(5s,2×timeout)，每轮 poll 后自续租（同 holder 恒 Ok；持有者断→TTL 过期→他人接管，INV05 HTTP 面）；等待预算用 std::time::Instant 墙钟 deadline 仅作循环退出条件，非业务时间源（业务时间 lease/last_seen 全走注入 Clock）；锁纪律=每轮 lock→poll→drop→sleep，绝不持锁跨 sleep | P1-3 任务书钉死
 - 2026-12-06 | status 契约增字段 | 每成员对象 +last_seen(i64|null)/watching(bool)/watch_holder(str|null)；held_by 按成员 N+1 查询（成员数十级 by design 不 JOIN），复用同一次 db.lock() | P1-3
+- 2026-12-06 | 广播 block 全局闭环语义 | level=2 广播消息（to NULL）任何成员 ack 即发方挂账与全员欠账同时关闭——单一事实源=messages.acked_at 消息级全局字段（承 2026-12-06 "ack_one 可见性含广播" 决策），非按人记账；INV07 守护测试 inv07_broadcast_block_closes_on_any_ack | P1-4
+- 2026-12-06 | status 契约增 INV07 字段 | 顶层 +awaiting_reply([{msg_id,to:id|null}]，请求者发出未闭环)；每成员对象 +pending_blocks([message_id]，该成员作为接收者未闭环，显式排除自发)；两查询 WHERE 的可见性谓词与 INV02 三谓词逐字同源（第四/五处），pending_blocks 按成员 N+1 复用同一次 db.lock() | P1-4
