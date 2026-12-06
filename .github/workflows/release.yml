@@ -51,12 +51,11 @@ jobs:
         with:
           path: artifacts
       - name: Checksums
-        working-directory: artifacts
         run: |
-          find . -type f -exec mv {} . \;
-          sha256sum mhpigeon-* > SHA256SUMS
-          cat SHA256SUMS
+          mkdir -p dist
+          find artifacts -mindepth 2 -type f -exec mv {} dist/ \;
+          (cd dist && sha256sum mhpigeon-* > SHA256SUMS && cat SHA256SUMS)
       - name: Draft Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" artifacts/* --draft --generate-notes --title "$GITHUB_REF_NAME"
+        run: gh release create "$GITHUB_REF_NAME" dist/* --draft --generate-notes --title "$GITHUB_REF_NAME"
