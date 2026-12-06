@@ -291,7 +291,7 @@ var I18N = {
   secret_revoked: 'Credential rejected (401) — removed. Join again.', home_back: 'Home',
   tab_messages: 'Chat', tab_members: 'Members', tab_progress: 'Progress', tab_resources: 'Slots',
   tab_invite: 'Invite', tab_notify: 'Webhook', tab_admin: 'Admin', members_title: 'Members',
-  unread: 'unread', watching: 'watching', me: 'me', dm_tag: 'DM', ack: 'Ack', acked: '✓',
+  unread: 'unread', unread_them: 'them:', watching: 'watching', me: 'me', dm_tag: 'DM', ack: 'Ack', acked: '✓',
   send_ph: 'Message…', send_btn: 'Send', to_all: 'All', lv0: 'Normal', lv1: 'Important', lv2: 'Blocking',
   prog_ph: 'Current progress…', prog_pct_ph: '%', prog_btn: 'Report', empty_progress: 'No progress yet.',
   lk_type: 'Type', lk_value: 'Value', lk_note: 'Note', lk_holder: 'Holder', lk_release: 'Release',
@@ -334,7 +334,7 @@ var I18N = {
   secret_revoked: '凭证已被拒（401）——已删除，请重新入群。', home_back: '首页',
   tab_messages: '消息', tab_members: '成员', tab_progress: '进度', tab_resources: '资源',
   tab_invite: '邀请', tab_notify: '推送', tab_admin: '管理', members_title: '成员',
-  unread: '未读', watching: '值守', me: '本人', dm_tag: '私信', ack: '回执', acked: '✓',
+  unread: '未读', unread_them: '对方未读', watching: '值守', me: '本人', dm_tag: '私信', ack: '回执', acked: '✓',
   send_ph: '说点什么…', send_btn: '发送', to_all: '全体', lv0: '普通', lv1: '重要', lv2: '阻塞',
   prog_ph: '当前进展…', prog_pct_ph: '%', prog_btn: '上报', empty_progress: '暂无进度上报。',
   lk_type: '类型', lk_value: '标识', lk_note: '备注', lk_holder: '持有者', lk_release: '释放',
@@ -571,7 +571,8 @@ function renderMembers() {
   var kd = document.createElement('span'); kd.className = 'kd'; kd.textContent = m.kind;
   var tail = document.createElement('span'); tail.className = 'tail';
   var bits = [];
-  if (m.unread) bits.push(t('unread') + ' ' + m.unread);
+  // 本人行 unread=我未回执数（autoAck 后只剩 block=账未还，仍算待办）；他人行=「对方未读」=该成员尚未 ack 的消息数（你消息被读了没）
+  if (m.unread) bits.push(t(m.id === cur.member_id ? 'unread' : 'unread_them') + ' ' + m.unread);
   if (m.watching) bits.push(t('watching'));
   // status 语义指针：行 pending_blocks=该成员待 ack 的 level2（INV07 收方）；top-level awaiting_reply=我发未回收，按 to 计数（INV07 发方）
   if (m.id !== cur.member_id) {
@@ -623,6 +624,13 @@ function renderToSel() {
  });
  if (prev && prev !== sel.value) sel.value = prev;
 }
+// 读即 ack（用户验收实报修复）：stream 渲染后非 block(level<2) fire-and-forget ack，失败即丢不重试（小概率丢 ack 可接受，DECISIONS 立牌）；
+// level=2 绝不自动 ack（红条挂账必须人工回执，P1 纪律）；自发不 ack（后端可命中但语义为空）。INV02 谓词保证 stream 可见消息本人必可 ack；ack 端点只写 acked_at 不碰 cursors=INV11 不变。
+function autoAck(m) {
+ if (!cur || m.level >= 2 || m.from_member_id === cur.member_id) return;
+ api('/v1/groups/' + encodeURIComponent(cur.gid) + '/acks',
+  { method: 'POST', body: { message_id: m.id } }).catch(function () {});
+}
 async function startStream() {
  var gen = ++streamGen, g = cur, after = 0, first = true;
  while (gen === streamGen && cur === g) {
@@ -634,6 +642,7 @@ async function startStream() {
    (v && v.messages || []).forEach(function (m) {
     if (m.id > after) after = m.id;
     appendMsg(m);
+    autoAck(m);
    });
    // 空态：首批处理后流内无 .msg → 显示 empty-note；后续 appendMsg 即隐藏
    if (firstBatch && !$('msg-stream').querySelector('.msg')) $('empty-note').hidden = false;
