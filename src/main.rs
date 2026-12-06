@@ -1,5 +1,5 @@
 use clap::{Parser, Subcommand};
-use mhpigeon::cli::PostCmd;
+use mhpigeon::cli::{client::ClientCmd, PostCmd};
 
 #[derive(Parser)]
 #[command(name = "mhpigeon", version)]
@@ -66,6 +66,10 @@ enum Cmd {
         #[arg(long)]
         yes: bool,
     },
+    // P3-5 全客户端命令面 flatten 进顶层：join/send/poll/watch/status/locks(/lock)。
+    // `post send|record-failure` 别名保留于 Post 变体，零破坏共存（DECISIONS）。
+    #[command(flatten)]
+    Client(ClientCmd),
 }
 
 #[tokio::main]
@@ -137,6 +141,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Cmd::Cleanup { db, days, yes } => {
             let code = mhpigeon::cli::cleanup::cmd_cleanup(&db, days, yes);
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Cmd::Client(c) => {
+            let code = mhpigeon::cli::client::run(c);
             if code != 0 {
                 std::process::exit(code);
             }

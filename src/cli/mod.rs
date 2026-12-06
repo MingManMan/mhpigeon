@@ -2,6 +2,7 @@
 //! 镜像=便利品非事实源（消息已进服务器账本后，本地写失败只 stderr 警告不改 exit 语义）。
 pub mod backup;
 pub mod cleanup;
+pub mod client;
 
 use std::io::Write;
 use std::path::Path;
