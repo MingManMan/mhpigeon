@@ -1,0 +1,61 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact: mhpigeon-linux-x86_64.tar.gz
+            pack: tar -C target/${{ matrix.target }}/release -czf ${{ github.workspace }}/mhpigeon-linux-x86_64.tar.gz mhpigeon
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            artifact: mhpigeon-macos-aarch64.tar.gz
+            pack: tar -C target/${{ matrix.target }}/release -czf ${{ github.workspace }}/mhpigeon-macos-aarch64.tar.gz mhpigeon
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact: mhpigeon-windows-x86_64.exe
+            pack: cp target/${{ matrix.target }}/release/mhpigeon.exe ${{ github.workspace }}/mhpigeon-windows-x86_64.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: rustup update stable && rustup default stable
+      - name: Version gate (tag must equal Cargo.toml version)
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF#refs/tags/v}"
+          VER=$(cargo metadata --no-deps --format-version 1 | python3 -c "import json,sys;print(json.load(sys.stdin)['packages'][0]['version'])")
+          test "$TAG" = "$VER" || { echo "tag v$TAG != crate $VER"; exit 1; }
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Pack
+        run: ${{ matrix.pack }}
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ github.workspace }}/${{ matrix.artifact }}
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Checksums
+        working-directory: artifacts
+        run: |
+          find . -type f -exec mv {} . \;
+          sha256sum mhpigeon-* > SHA256SUMS
+          cat SHA256SUMS
+      - name: Draft Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" artifacts/* --draft --generate-notes --title "$GITHUB_REF_NAME"
