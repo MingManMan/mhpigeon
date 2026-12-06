@@ -1,16 +1,18 @@
-//! 15 个 handler：全部 Json 进出；DB 一律经 `state.db.lock().await`（单写者 by design）。
-//! 例外：watch 长轮询按轮次取锁（每轮 lock→poll→drop→sleep），绝不持锁跨 sleep。
+//! 18 个 handler：全部 Json 进出；DB 一律经 `state.db.lock().await`（单写者 by design）。
+//! 例外：watch/stream 长轮询按轮次取锁（每轮 lock→读→drop→sleep），绝不持锁跨 sleep。
 //! store 错误经 ApiError 的 IntoResponse 自动输出 {"error": code}。
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
-use axum::Json;
+use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::error::{ApiError, ApiResult};
 use crate::http::auth::MemberCtx;
+// P2-5：同名 Json 包装收编 422 旁路（crate::http::json），import 即全端点生效。
+use crate::http::json::Json;
 use crate::state::AppState;
 
 #[derive(Deserialize)]
@@ -119,6 +121,17 @@ pub async fn post_message(
         Some(ctx.member_id),
         crate::store::audit::action::SEND,
         json!({"msg_id": m.id, "to": m.to_member_id, "level": m.level, "size": size}),
+    )?;
+    // P2-2（D-P2-b）：webhook 入队与 send **同一临界区**（db guard 至此未释放）——
+    // enqueue 失败经 `?` 上抛，send 整体 500：outbox 账本与 messages 账本一致，
+    // 不存在"消息已落库但通知永久失踪"的窗口。
+    crate::store::notify::enqueue_for_message(
+        &db,
+        &m.group_id,
+        m.id,
+        ctx.member_id,
+        m.to_member_id,
+        &*state.clock,
     )?;
     Ok(Json(json!({ "message_id": m.id })))
 }
@@ -248,6 +261,51 @@ pub async fn watch(
     }
 }
 
+/// stream 长轮询（P2-1 D-P2-a，GUI 实时底座）：免租约只读流——store::stream 不碰
+/// cursors，与 poll 位点（INV01）完全隔离，也无 watch 的"一格一哨"排队。
+/// after 必填（缺失/非数字/负数→400）且每轮取同一入参值——无位点漂移，客户端自持游标。
+/// timeout 缺省 25s，严格解析同 watch（非数字/非有限→400），clamp 0.05..=60。
+/// 等待预算用 std::time::Instant 墙钟 deadline，仅作循环退出条件，非业务时间源。
+/// 锁纪律：每轮 lock→stream→drop，绝不持锁跨 sleep（承 watch 同款注释）。
+pub async fn stream_messages(
+    State(state): State<Arc<AppState>>,
+    ctx: MemberCtx,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let after = q
+        .get("after")
+        .ok_or(ApiError::BadRequest)?
+        .parse::<i64>()
+        .map_err(|_| ApiError::BadRequest)?;
+    if after < 0 {
+        return Err(ApiError::BadRequest);
+    }
+    // timeout 严格解析：同 watch——乱值一律 400；有限性必查，NaN/inf 进
+    // Duration::from_secs_f64 会 panic。缺省 25s，clamp 0.05..=60。
+    let timeout = match q.get("timeout") {
+        None => 25.0,
+        Some(s) => s.parse::<f64>().map_err(|_| ApiError::BadRequest)?,
+    };
+    if !timeout.is_finite() {
+        return Err(ApiError::BadRequest);
+    }
+    let timeout = timeout.clamp(0.05, 60.0);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs_f64(timeout);
+    loop {
+        let got = {
+            let db = state.db.lock().await;
+            crate::store::messages::stream(&db, &ctx.gid, ctx.member_id, after)?
+        }; // db 在此 drop——下面要 sleep
+        if !got.is_empty() {
+            return Ok(Json(json!({ "messages": got })));
+        }
+        if std::time::Instant::now() >= deadline {
+            return Ok(Json(json!({ "messages": [] })));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+}
+
 pub async fn status(
     State(state): State<Arc<AppState>>,
     ctx: MemberCtx,
@@ -255,6 +313,13 @@ pub async fn status(
     // 心跳已在 require_member 完成（鉴权即活动）。
     let db = state.db.lock().await;
     let now_ms = state.clock.now_ms() as i64;
+    // P2-5：online 窗动态化（settings.online_window_s 秒，缺键回退 90）；
+    // 判定在既有取锁段内完成，不新增取锁。`<=` 含端点承硬编码期语义不变。
+    let window_ms = crate::store::setting_i64(
+        &db,
+        "online_window_s",
+        crate::store::DEFAULT_ONLINE_WINDOW_S,
+    ) * 1000;
     // INV07：请求者自己的 block 挂账（我发出未闭环），与每成员欠账共用本次锁。
     let awaiting = crate::store::messages::blocks_awaited_as_sender(&db, &ctx.gid, ctx.member_id)?
         .into_iter()
@@ -271,7 +336,7 @@ pub async fn status(
             "id": m.id,
             "name": m.name,
             "kind": m.kind,
-            "online": m.last_seen_at.is_some_and(|t| now_ms - t <= 90_000),
+            "online": m.last_seen_at.is_some_and(|t| now_ms - t <= window_ms),
             "unread": unread,
             "last_seen": m.last_seen_at,
             "watching": lease.is_some(),
@@ -280,6 +345,23 @@ pub async fn status(
         }));
     }
     Ok(Json(json!({ "group_id": ctx.gid, "members": arr, "awaiting_reply": awaiting })))
+}
+
+/// admin 鉴权（P1-5 定案，P2-6 起两 admin 端点共用唯一入口）：settings 键
+/// `admin_token` 未配置→503 admin_not_configured（先于比对）；Bearer 常数时间
+/// 比对不符→401 admin_unauthorized。调用方须已持 db 锁。
+/// INV12：此函数是 admin_token 明文唯一消费点，读值禁转写响应/审计。
+fn require_admin(db: &rusqlite::Connection, headers: &axum::http::HeaderMap) -> ApiResult<()> {
+    let stored = crate::store::setting_str(db, "admin_token").ok_or(ApiError::AdminNotConfigured)?;
+    let bearer = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("");
+    if !crate::store::members::constant_time_eq(&stored, bearer) {
+        return Err(ApiError::AdminUnauthorized);
+    }
+    Ok(())
 }
 
 /// GET /v1/audit（P1-5）：管理查询端点，**不走 MemberCtx**——admin 是独立鉴权路径。
@@ -312,16 +394,7 @@ pub async fn audit_list(
     let gid = q.get("gid").map(String::as_str);
 
     let db = state.db.lock().await;
-    let stored =
-        crate::store::setting_str(&db, "admin_token").ok_or(ApiError::AdminNotConfigured)?;
-    let bearer = headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .unwrap_or("");
-    if !crate::store::members::constant_time_eq(&stored, bearer) {
-        return Err(ApiError::AdminUnauthorized);
-    }
+    require_admin(&db, &headers)?;
     let entries = crate::store::audit::list(&db, gid, limit, before_id)?;
     // 读后写入（钉死语义）：全组查询 gid=None → 审计行记 "*"（audit.gid NOT NULL 特例约定）。
     crate::store::audit::record(
@@ -333,6 +406,28 @@ pub async fn audit_list(
         json!({"limit": limit}),
     )?;
     Ok(Json(json!({ "entries": entries })))
+}
+
+/// POST /v1/groups/{gid}/invite/reset（P2-6）：admin 换发邀请码，旧码即刻失效。
+/// 鉴权= require_admin 唯一路线；鉴权先于群存在性检查（401 与 404 分离可测）。
+/// 审计埋点：member_id=null（admin 动作无成员主体），主体记 detail.by。
+pub async fn invite_reset(
+    State(state): State<Arc<AppState>>,
+    Path(gid): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> ApiResult<Json<Value>> {
+    let db = state.db.lock().await;
+    require_admin(&db, &headers)?;
+    let token = crate::store::groups::regenerate_invite(&db, &gid, &*state.clock)?;
+    crate::store::audit::record(
+        &db,
+        &*state.clock,
+        &gid,
+        None,
+        crate::store::audit::action::INVITE_RESET,
+        json!({"by": "admin"}),
+    )?;
+    Ok(Json(json!({ "invite_token": token })))
 }
 
 /// P1-6 资源登记请求体：{"type":str,"value":str,"note"?:str}。type 是关键字故 r#type。
@@ -412,30 +507,66 @@ pub async fn lock_release(
     Ok(Json(json!({})))
 }
 
-/// P1-7 限额修改请求体：两键均可选、至少含一键（`{}`→400）。
+/// P1-7 限额修改请求体：至少含一键（`{}`→400）。P2-2 扩 webhook_allow_private
+/// （值仅 "0"/"1"，SSRF 私网闸开关，读取端回退 "1"=放行，不加 001 seed 行——见 DECISIONS）；
+/// P2-5 收编双债：未知键经 flatten 收集、非空即 400（原静默忽略）+ online_window_s 第四限额键；
+/// P2-6.5 第五键 admin_token=write-only 秘密键（INV12，语义见 patch_settings doc）。
 #[derive(Deserialize)]
 pub struct PatchSettingsReq {
     #[serde(default)]
     pub rate_limit_per_min: Option<i64>,
     #[serde(default)]
     pub message_max_bytes: Option<i64>,
+    #[serde(default)]
+    pub webhook_allow_private: Option<String>,
+    #[serde(default)]
+    pub online_window_s: Option<i64>,
+    #[serde(default, deserialize_with = "de_admin_token_field")]
+    pub admin_token: Option<Option<String>>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+/// serde 律同 de_url_field（键存在才被调）：缺键=None（不动），显式 null=Some(None)
+/// （清除），串=Some(Some(s))；其余类型 Err→json.rs 统一折 400 bad_request。
+fn de_admin_token_field<'de, D>(d: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize;
+    match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Null => Ok(Some(None)),
+        serde_json::Value::String(s) => Ok(Some(Some(s))),
+        _ => Err(serde::de::Error::custom("admin_token must be string or null")),
+    }
 }
 
 /// PATCH /v1/groups/{gid}/settings（P1-7）：运行时改限额。**全局限额语义**——
 /// settings 表无 gid 列，所有群共用（路由挂组域仅为 MemberCtx 鉴权 + 审计定位，
 /// per-group 拆分留 P2，见 DECISIONS）；P1 任何成员可改，audit 留痕即控。
 /// 校验先于写入（INV09）：空 body 或任一越界→400 且一个键都不写（无半改动态）；
-/// 范围钉死 rate 1..=10000、bytes 1024..=1048576（闭区间）。成功每键一行
+/// 范围钉死 rate 1..=10000、bytes 1024..=1048576、online_window_s 5..=3600（闭区间）。
+/// 成功每键一行
 /// setting_change 审计（old=写入前生效值，缺键时=回退默认），写入序固定
-/// rate 先 bytes 后（审计行序确定，场景测试钉死）。被拒 400 不留痕（承 P1-5 律）。
-/// 响应=两键完整生效快照（含未改键）。
+/// rate→bytes→wap→online_window_s→admin_token（审计行序确定，场景测试钉死）。被拒 400 不留痕（承 P1-5 律）。
+/// 响应=五键完整生效快照（含未改键）。admin_token 为 write-only 秘密键（P2-6.5/INV12）：
+/// 空串或显式 null=清除（DELETE 行），非空=设置（字符数 16..=256），快照回显恒 "***"/null，
+/// 该键审计 detail 只记 {"key","changed":true} 无 old/new。
 pub async fn patch_settings(
     State(state): State<Arc<AppState>>,
     ctx: MemberCtx,
     Json(req): Json<PatchSettingsReq>,
 ) -> ApiResult<Json<Value>> {
     // 校验为纯函数判定，先于取锁——拒绝不占写锁。
-    if req.rate_limit_per_min.is_none() && req.message_max_bytes.is_none() {
+    // P2-5 严格白名单：未知键（flatten 落 extra）非空即 400，整体零写痕（INV09 同律）。
+    if !req.extra.is_empty() {
+        return Err(ApiError::BadRequest);
+    }
+    if req.rate_limit_per_min.is_none()
+        && req.message_max_bytes.is_none()
+        && req.webhook_allow_private.is_none()
+        && req.online_window_s.is_none()
+        && req.admin_token.is_none()
+    {
         return Err(ApiError::BadRequest); // 至少含一键
     }
     if req.rate_limit_per_min.is_some_and(|v| !(1..=10_000).contains(&v)) {
@@ -443,6 +574,21 @@ pub async fn patch_settings(
     }
     if req.message_max_bytes.is_some_and(|v| !(1024..=1_048_576).contains(&v)) {
         return Err(ApiError::BadRequest);
+    }
+    // P2-2 第三键：值域钉死 "0"/"1"，其余 400 且零写痕（校验先于写入=INV09 同律）
+    if req.webhook_allow_private.as_deref().is_some_and(|v| v != "0" && v != "1") {
+        return Err(ApiError::BadRequest);
+    }
+    // P2-5 第四键：online 窗口秒数，闭区间 5..=3600（下限防 1s 抖动闪断，上限 1h）
+    if req.online_window_s.is_some_and(|v| !(5..=3600).contains(&v)) {
+        return Err(ApiError::BadRequest);
+    }
+    // P2-6.5 第五键：清除路（显式 null/空串）无长度校验；非空=字符数 16..=256 闭区间，
+    // 越界 400 整体零写痕（校验先于取锁，INV09 同律）。
+    if let Some(Some(s)) = &req.admin_token {
+        if !s.is_empty() && !(16..=256).contains(&s.chars().count()) {
+            return Err(ApiError::BadRequest);
+        }
     }
     let db = state.db.lock().await;
     if let Some(new) = req.rate_limit_per_min {
@@ -477,7 +623,56 @@ pub async fn patch_settings(
             json!({"key": "message_max_bytes", "old": old, "new": new}),
         )?;
     }
+    if let Some(new) = req.webhook_allow_private.as_deref() {
+        // 缺键时 old=回退默认 "1"（与 set_notify 读取端同路；无 seed 行，见 DECISIONS）
+        let old = crate::store::setting_str(&db, "webhook_allow_private")
+            .unwrap_or_else(|| "1".to_string());
+        crate::store::notify::put_setting_str(&db, "webhook_allow_private", new)?;
+        crate::store::audit::record(
+            &db,
+            &*state.clock,
+            &ctx.gid,
+            Some(ctx.member_id),
+            crate::store::audit::action::SETTING_CHANGE,
+            json!({"key": "webhook_allow_private", "old": old, "new": new}),
+        )?;
+    }
+    if let Some(new) = req.online_window_s {
+        // P2-5 第四键：写入/审计与前键同形；缺键 old=回退默认 90（无 seed 行，同 wap 裁定）
+        let old = crate::store::setting_i64(
+            &db,
+            "online_window_s",
+            crate::store::DEFAULT_ONLINE_WINDOW_S,
+        );
+        crate::store::set_setting_i64(&db, "online_window_s", new)?;
+        crate::store::audit::record(
+            &db,
+            &*state.clock,
+            &ctx.gid,
+            Some(ctx.member_id),
+            crate::store::audit::action::SETTING_CHANGE,
+            json!({"key": "online_window_s", "old": old, "new": new}),
+        )?;
+    }
+    // P2-6.5 第五键 admin_token（写入序固定第五，审计行序确定承四键律）：
+    // INV12 站点——audit detail 无 old/new（明文禁入审计）；清除=DELETE 行而非写
+    // 空值（空值行会被空 Bearer 在 constant_time_eq 穿透，见 store::delete_setting）。
+    if let Some(at) = &req.admin_token {
+        match at.as_deref().filter(|s| !s.is_empty()) {
+            Some(v) => crate::store::set_setting_str(&db, "admin_token", v)?,
+            None => crate::store::delete_setting(&db, "admin_token")?,
+        }
+        crate::store::audit::record(
+            &db,
+            &*state.clock,
+            &ctx.gid,
+            Some(ctx.member_id),
+            crate::store::audit::action::SETTING_CHANGE,
+            json!({"key": "admin_token", "changed": true}),
+        )?;
+    }
     // 完整生效快照：读回（缺键时=回退默认，与 send 实际执行值同路）。
+    // INV12：admin_token 不回显明文——已配置恒 "***"、未配置 null（明文唯一读端=require_admin）。
     Ok(Json(json!({
         "rate_limit_per_min": crate::store::setting_i64(
             &db,
@@ -489,5 +684,148 @@ pub async fn patch_settings(
             "message_max_bytes",
             crate::store::DEFAULT_MESSAGE_MAX_BYTES
         ),
+        "webhook_allow_private": crate::store::setting_str(&db, "webhook_allow_private")
+            .unwrap_or_else(|| "1".to_string()),
+        "online_window_s": crate::store::setting_i64(
+            &db,
+            "online_window_s",
+            crate::store::DEFAULT_ONLINE_WINDOW_S
+        ),
+        "admin_token": crate::store::setting_str(&db, "admin_token").map(|_| "***"),
     })))
+}
+
+// ── P2-2（D-P2-b/c）：webhook 通知注册 + 死信可观测 ──────────────────────────
+
+/// 注册请求体：url 键**必填**（显式 null=注销）。双 Option 区分"缺键"
+/// （serde default→外层 None→400）与"显式 null"（Some(None)→注销路径）。
+#[derive(Deserialize)]
+pub struct NotifyReq {
+    #[serde(default, deserialize_with = "de_url_field")]
+    pub url: Option<Option<String>>,
+}
+/// serde 律：Option 字段遇 null 一律吞成 None（缺键/显式 null 不可辨）。
+/// deserialize_with 仅在键存在时被调→自管 null 语义：缺键=None，null=Some(None)，串=Some(Some(s))。
+fn de_url_field<'de, D>(d: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize;
+    match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Null => Ok(Some(None)),
+        serde_json::Value::String(s) => Ok(Some(Some(s))),
+        _ => Err(serde::de::Error::custom("url must be string or null")),
+    }
+}
+
+/// POST /v1/groups/{gid}/notify：注册/注销本人 webhook → {"notify_url": 存值|null}。
+pub async fn notify_set(
+    State(state): State<Arc<AppState>>,
+    ctx: MemberCtx,
+    Json(req): Json<NotifyReq>,
+) -> ApiResult<Json<Value>> {
+    // url 键必填（可显式 null）；缺键 400（de_url_field 判键存在性）。
+    let Some(url) = req.url else { return Err(ApiError::BadRequest) };
+    let db = state.db.lock().await;
+    let stored =
+        crate::store::notify::set_notify(&db, &ctx.gid, ctx.member_id, url.as_deref(), &*state.clock)?;
+    Ok(Json(json!({ "notify_url": stored })))
+}
+
+/// GET /v1/groups/{gid}/notify：回显本人当前注册值（未注册=null）。
+pub async fn notify_get(
+    State(state): State<Arc<AppState>>,
+    ctx: MemberCtx,
+) -> ApiResult<Json<Value>> {
+    let db = state.db.lock().await;
+    let url: Option<String> = db
+        .query_row(
+            "SELECT notify_url FROM members WHERE group_id = ?1 AND id = ?2",
+            rusqlite::params![&ctx.gid, ctx.member_id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .ok_or(ApiError::MemberNotFound)?;
+    Ok(Json(json!({ "notify_url": url })))
+}
+
+/// outbox 行的响应结构（本人死信/重试可观测口）。
+#[derive(serde::Serialize)]
+pub struct OutboxEntry {
+    pub msg_id: i64,
+    pub status: String,
+    pub attempts: i64,
+    pub last_error: Option<String>,
+    pub next_try_at: i64,
+    pub url: String,
+    pub created_at: i64,
+}
+
+/// GET /v1/groups/{gid}/notify/outbox?limit=20：本人 outbox 行 created desc（同刻按 id desc）。
+/// limit 非数字→400；数值 clamp 1..=100。
+pub async fn notify_outbox(
+    State(state): State<Arc<AppState>>,
+    ctx: MemberCtx,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let limit = match q.get("limit") {
+        None => 20,
+        Some(raw) => raw.parse::<i64>().map_err(|_| ApiError::BadRequest)?.clamp(1, 100),
+    };
+    let db = state.db.lock().await;
+    let mut stmt = db.prepare(
+        "SELECT msg_id, status, attempts, last_error, next_try_at, url, created_at \
+         FROM webhook_outbox WHERE gid = ?1 AND member_id = ?2 \
+         ORDER BY created_at DESC, id DESC LIMIT ?3",
+    )?;
+    let rows: Vec<OutboxEntry> = stmt
+        .query_map(rusqlite::params![&ctx.gid, ctx.member_id, limit], |r| {
+            Ok(OutboxEntry {
+                msg_id: r.get(0)?,
+                status: r.get(1)?,
+                attempts: r.get(2)?,
+                last_error: r.get(3)?,
+                next_try_at: r.get(4)?,
+                url: r.get(5)?,
+                created_at: r.get(6)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(Json(json!({ "entries": rows })))
+}
+
+#[derive(Deserialize)]
+pub struct ProgressReq {
+    pub text: String,
+    #[serde(default)]
+    pub pct: Option<i64>,
+}
+
+/// POST /v1/groups/{gid}/progress：本人上报 → ProgressRow JSON（200 平惯例，非 201）。
+/// 不审计（D-P2-d：高频低危承 poll/watch 律）。
+pub async fn progress_report(
+    State(state): State<Arc<AppState>>,
+    ctx: MemberCtx,
+    Json(req): Json<ProgressReq>,
+) -> ApiResult<Json<crate::store::progress::ProgressRow>> {
+    let db = state.db.lock().await;
+    let row = crate::store::progress::report(
+        &db,
+        &ctx.gid,
+        ctx.member_id,
+        &req.text,
+        req.pct,
+        &*state.clock,
+    )?;
+    Ok(Json(row))
+}
+
+/// GET /v1/groups/{gid}/progress：群内每成员最新一条 → {"entries":[...]}（p.id 升序）。
+pub async fn progress_list(
+    State(state): State<Arc<AppState>>,
+    ctx: MemberCtx,
+) -> ApiResult<Json<Value>> {
+    let db = state.db.lock().await;
+    let rows = crate::store::progress::latest_per_member(&db, &ctx.gid)?;
+    Ok(Json(json!({ "entries": rows })))
 }

@@ -132,6 +132,26 @@ pub fn poll(
     Ok(rows)
 }
 
+/// stream=只读眼睛：不读不写 cursors（D-P2-a）。INV02 全形五处之 stream（INVARIANTS.md L6 序第二），谓词逐字复刻 poll。
+/// 与 poll 的差异仅两处：起点用入参 after_id（不查 cursor_of）、无 ack 分支——纯单 SELECT。
+pub fn stream(
+    conn: &rusqlite::Connection,
+    group_id: &str,
+    member_id: i64,
+    after_id: i64,
+) -> ApiResult<Vec<Message>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {MSG_COLS} FROM messages \
+         WHERE group_id = ?1 AND id > ?2 \
+           AND (to_member_id IS NULL OR to_member_id = ?3 OR from_member_id = ?3) \
+         ORDER BY id"
+    ))?;
+    let rows: Vec<Message> = stmt
+        .query_map(rusqlite::params![group_id, after_id, member_id], map_message)?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
 /// ack：仅本群参与者（收发任一方）可对该消息置 acked_at=now；
 /// 命中 0 行（不存在/非参与者）→ MessageNotFound。不推进位点。
 pub fn ack_one(
@@ -171,7 +191,7 @@ pub fn unread_count(
 
 /// INV07 发方视角：我发出的、level=2、尚未回执（acked_at 全局单点）的消息。
 /// 广播(to NULL)也在内，to=None。"与我相关"谓词取 INV02 三谓词的自发支 `from_member_id = ?m`
-/// （列名/形制与三谓词逐字同源，第四处）。无 acked_at 之外的时间条件；ORDER BY id 确定性。
+/// （列名/形制与全形五处逐字同源，本函数=sender 半形非全形站点，全形名录见 INVARIANTS.md L6）。无 acked_at 之外的时间条件；ORDER BY id 确定性。
 pub fn blocks_awaited_as_sender(
     conn: &rusqlite::Connection,
     gid: &str,
@@ -421,5 +441,40 @@ mod tests {
         send(&c, a, None, 0, "default level".into(), &ck).unwrap();
         assert!(blocks_awaited_as_sender(&c, &gid, a).unwrap().is_empty(), "level!=2 永不入发方挂账");
         assert!(blocks_pending_as_receiver(&c, &gid, b).unwrap().is_empty(), "level!=2 永不入收方欠账");
+    }
+    #[test]
+    fn stream_no_cursor_write() {
+        // D-P2-a：stream 是只读眼睛，调用后 cursors 必须零行（不读不写位点）。
+        let (c, gid, inv, ck) = setup();
+        let a = member(&c, &inv, "a", &ck);
+        let b = member(&c, &inv, "b", &ck);
+        send(&c, a, None, 0, "hello".into(), &ck).unwrap();
+        let got = stream(&c, &gid, b, 0).unwrap();
+        assert_eq!(got.len(), 1);
+        let n: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM cursors WHERE member_id = ?1",
+                rusqlite::params![b],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 0, "stream 绝不写 cursors（D-P2-a）");
+    }
+    #[test]
+    fn stream_matches_poll_visible_set() {
+        // 同一数据集（广播+双向 DM）：stream(after=0) 对每个成员的可见集 == poll(ack=false) 首次全量集。
+        let (c, gid, inv, ck) = setup();
+        let a = member(&c, &inv, "a", &ck);
+        let b = member(&c, &inv, "b", &ck);
+        let e = member(&c, &inv, "eve", &ck);
+        send(&c, a, None, 0, "bcast".into(), &ck).unwrap();
+        send(&c, a, Some(b), 0, "a-to-b".into(), &ck).unwrap();
+        send(&c, b, Some(a), 0, "b-to-a".into(), &ck).unwrap();
+        send(&c, e, Some(b), 0, "e-to-b".into(), &ck).unwrap();
+        for mid in [a, b, e] {
+            let s: Vec<i64> = stream(&c, &gid, mid, 0).unwrap().into_iter().map(|m| m.id).collect();
+            let p: Vec<i64> = poll(&c, &gid, mid, false, &ck).unwrap().into_iter().map(|m| m.id).collect();
+            assert_eq!(s, p, "成员 {mid} 的 stream 可见集必须与 poll(ack=false) 一致(INV02)");
+        }
     }
 }

@@ -1,0 +1,87 @@
+# 测试体系与环境手册（docs/TESTING.md）
+
+## 四档测试体系
+
+| 档 | 位置 | 数量 | 特征 |
+|---|---|---|---|
+| 单元 | `src/**` `#[cfg(test)]` | 73 | 纯函数/store 层，MockClock 注入，无网络 |
+| 集成 | `tests/smoke_http.rs` `tests/cli_*.rs` | 6 | 真 HTTP 随机端口；CLI 子命令 e2e（doctor/post） |
+| 剧本 | `tests/scenarios/*.rs` | 57 | 一文件一故事，端到端验收（下表），共享 `tests/common` TestApp+MockHook |
+| VM 门禁 | `vrun.sh` | — | 本机禁跑测试，rsync→macOS VM 内 `cargo test`（宿主安全纪律） |
+
+合计 **136 全绿**（0.3.0-p2 基线）。一致性哨兵：`error.rs::all_error_variants_match_docs_table`（错误码表=代码）、`store/mod.rs::settings_seed_matches_rust_defaults`（seed=const）、`p2_static.rs`（GUI DOM id 契约，只增不删）。
+
+## 跑法（三行）
+
+```bash
+./vrun.sh            # 全量，摘要
+./vrun.sh --full     # 全量，每 target 计数行（验收用，cargo 退出码穿透）
+VM=node2 ./vrun.sh   # 换 VM（VM 名=vmsh 的 <dev|test|node2>）
+```
+
+## 测试 VM（Lume）重建步骤
+
+资产在 workspace 的 `pigeon-lab/`（**仓库外**，vmsh/provision.sh/expect_ssh_copy.exp/hosts.conf/known_hosts），VM 磁盘在 `~/.lume`。形态：macOS VM，8 CPU / 8 GB / 80 GB 盘，NAT（192.168.64.x），用户 `lume`（密码 `lume`）。
+
+```bash
+lume clone <某台装好 macOS 的源 VM> pigeon-test   # 克隆（lume v0.6.1 位置参数）
+lume run pigeon-test &                            # 启动，等登录桌面
+../pigeon-lab/vmsh refresh                        # 刷新 hosts.conf 里各 VM 当前 IP
+../pigeon-lab/vmsh test 'bash -s' < ../pigeon-lab/provision.sh   # 装 CLT+rustup，幂等
+cd .. && expect pigeon-lab/expect_ssh_copy.exp $(grep '^pigeon-test=' pigeon-lab/hosts.conf | cut -d= -f2)  # 注宿主公钥
+cd mhpigeon && ./vrun.sh                          # 首次全量编译+跑绿
+```
+
+注记：
+- **macOS 同时最多 2 台 VM 运行**（系统虚拟化限制）——重建期间先 `lume stop` 掉不用的。
+- VM 内 rustup/crate 源走 **rsproxy.cn 镜像**（provision.sh 已内置环境变量）；境外直连会超时。
+- VM 重启/DHCP 换 IP 后先 `vmsh refresh` 再跑测试（报"无 IP"就是忘了这步）。
+- 仓库 `AGENTS.md` 旧提到的 `setup-test-vm.sh` 已不在盘上，以上即现行权威步骤（2026-12-06 核对）。
+
+## 场景清单（一文件一故事 ↔ 本表一一对应）
+
+| 文件 | 故事 | 钉死语义 |
+|---|---|---|
+| two_member_chat.rs | 双人收发全验收 | INV01/02/03 主链、`?ack` 严格解析 |
+| p1_watch.rs | 租约+长轮询收信 | INV05 一格一哨、409、TTL 接管 |
+| p1_block.rs | level=2 双侧挂账 | INV07 ack 同清、广播任一 ack 闭环 |
+| p1_audit.rs | 审计流水 | INV08 十动作、正文永不入审计、游标分页 |
+| p1_locks.rs | 资源登记/释放 | INV06 单持有、403 防冒抢、被拒不落痕 |
+| p1_settings.rs | 限额动态化 | INV09 校验先于写入、每键审计、实时生效 |
+| p2_stream.rs | 流式收信 | INV11 零位点、秒回、DM 可见性、超时窗 |
+| p2_webhook.rs | 通知注册/投递/退避 | INV10 at-least-once、dead 终态、SSRF 开关 |
+| p2_progress.rs | 进度上报 | 每人最新、校验、跨组隔离 |
+| p2_backlog.rs | 422 收编+在线窗 | 反序列化统一 400、settings 未知键 400、online_window_s |
+| p2_static.rs | GUI 静态契约 | `/`=index、no-store、零外联、DOM id 数组 |
+| p2_secrets.rs | admin_token 面 | INV12 不回显不入审计明文、503/401 序 |
+| p2_invite_reset.rs | 邀请轮换 | admin Bearer、旧码 401、audit by=admin |
+| **p2_full_chain.rs** | **全链大剧本** | P0+P1+P2 一条链 + audit action 子序列收尾 |
+
+## GUI 人工自测清单（1 分钟动线；桌面 + 手机各一遍）
+
+前置：`cargo run -- serve --db /tmp/g.sqlite`（或 release 二进制），群已建、邀请链接已从建群页复制。
+
+| # | 动作 | 预期现象 |
+|---|---|---|
+| 1 | 桌面浏览器开 `http://<host>:8470/` | GUI 加载；断网也能开（零外联资源） |
+| 2 | 粘贴邀请链接入群（或 token+昵称 join） | 进消息页；URL 变 `#/g/<gid>` |
+| 3 | 发一条普通消息 | 自己气泡立即出现；另一端在线时 ≤2s 内流式收到 |
+| 4 | 发一条 level=2（勾选 block） | 对方端顶部红条挂账出现 |
+| 5 | 对方点红条上 ack | 红条消失；发送端挂账计数同时清零 |
+| 6 | 成员页看在线态 | 活跃成员亮；静默超过在线窗（默认 90s）变灰点 |
+| 7 | 进度页提交一条进度（text+pct） | 全员进度列表出现你的最新行 |
+| 8 | Webhook tab 填 `https://ntfy.sh/<topic>` 保存 | 回显所存 url；手机端 ntfy 订阅同 topic 后收信即弹通知 |
+| 9 | Admin tab 设 admin_token 并保存 | 回显 `***`（永不回明文）；刷新仍 `***` |
+| 10 | 同页开审计视图 | 能看到 action 流水；未设 token 时提示 503/需配置 |
+| 11 | 手机浏览器开同一邀请链接，重复 2-5 | 布局自适应窄屏；动线一致 |
+| 12 | 顶栏语言按钮切 EN/中文各一眼 | 全部文案切换；刷新后语言保持 |
+
+桌面/手机任一步不符=GUI 回归，记 issue 附截图与浏览器版本。
+
+## 回归 checklist（发布/合分支前）
+
+1. `./vrun.sh --full` 全绿且计数=136（lib 73 / scenarios 57 / e2e 6）。
+2. `cargo clippy --all-targets -- -D warnings` 零警（本机跑）。
+3. `cargo run -- doctor --db <生产库副本> --json` 只读体检通过（INV04）。
+4. 上表 GUI 人工清单桌面+手机各一遍。
+5. 改动读路径 → INV02 站点全集比对（INVARIANTS.md）；改错误码 → error-codes.md 同 PR。

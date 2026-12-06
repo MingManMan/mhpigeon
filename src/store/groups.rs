@@ -69,6 +69,26 @@ pub fn get_group_by_invite(
     .optional()
 }
 
+/// 换发邀请码（P2-6）：新 16 字节 hex（32 字符，与 create_group invite 同形制）。
+/// groups 表无 updated_at 列（001 schema 为准）→ `_clock` 未用，签名按任务书保留
+/// （resources::register 同款先例，见 DECISIONS P1-6）。rows=0=群不存在→
+/// GroupNotFound（存在性检查与写入合一 UPDATE，单写者连接锁下无竞态窗口）。
+pub fn regenerate_invite(
+    conn: &rusqlite::Connection,
+    gid: &str,
+    _clock: &dyn Clock,
+) -> crate::error::ApiResult<String> {
+    let token = rand_hex(16);
+    let n = conn.execute(
+        "UPDATE groups SET invite_token = ?2 WHERE id = ?1",
+        rusqlite::params![gid, token],
+    )?;
+    if n == 0 {
+        return Err(crate::error::ApiError::GroupNotFound);
+    }
+    Ok(token)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,5 +124,23 @@ mod tests {
         assert!(get_group(&c, "nope").unwrap().is_none());
         assert_eq!(get_group_by_invite(&c, &g.invite_token).unwrap().unwrap().id, g.id);
         assert!(get_group_by_invite(&c, "bad").unwrap().is_none());
+    }
+    #[test]
+    fn regenerate_invite_rotates_and_persists() {
+        let c = conn();
+        let g = create_group(&c, "g", &MockClock::new(1)).unwrap();
+        let new_t = regenerate_invite(&c, &g.id, &MockClock::new(2)).unwrap();
+        assert_eq!(new_t.len(), 32);
+        assert!(new_t.chars().all(|h| h.is_ascii_hexdigit()));
+        assert_ne!(new_t, g.invite_token, "重置必须换发新码");
+        assert_eq!(get_group(&c, &g.id).unwrap().unwrap().invite_token, new_t, "新码须落库");
+        assert!(get_group_by_invite(&c, &g.invite_token).unwrap().is_none(), "旧码即失效");
+        assert_eq!(get_group_by_invite(&c, &new_t).unwrap().unwrap().id, g.id);
+    }
+    #[test]
+    fn regenerate_invite_missing_group_is_not_found() {
+        let c = conn();
+        let e = regenerate_invite(&c, "nope", &MockClock::new(1)).unwrap_err();
+        assert_eq!(e.code(), "group_not_found");
     }
 }

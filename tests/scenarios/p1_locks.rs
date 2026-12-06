@@ -92,10 +92,12 @@ fn inv06_locks_bad_input_and_not_found() {
     let (s2, v2) = reg(&app, &gid, &a, json!({"type": "device", "value": "   "}));
     assert_eq!(s2, 400);
     assert_eq!(v2["error"], "bad_request");
-    // 缺 type 字段 = axum Json 提取默认拒绝 422（全仓所有 Json 体端点既有统一行为，
-    // 非 ApiError 面、本任务不单独改动）；400 面 = 字段在但空/空白（store 校验，上面已测）。
-    let (s3, _) = reg(&app, &gid, &a, json!({"value": "x"}));
-    assert_eq!(s3, 422);
+    // 缺 type 字段 = JSON 反序列化失败——P2-5 起 422 旁路收编为 400 bad_request
+    // （src/http/json.rs 统一包装，见 DECISIONS；原钉死 422 已按新契约改写）。
+    // 400 面 = 字段在但空/空白（store 校验，上面已测）。
+    let (s3, v3) = reg(&app, &gid, &a, json!({"value": "x"}));
+    assert_eq!(s3, 400);
+    assert_eq!(v3["error"], "bad_request");
     let (_, v4) = locks(&app, &gid, &a);
     assert_eq!(v4["resources"].as_array().unwrap().len(), 0, "400 全不落库");
     // 路径参数非数字 → 400 bad_request（Query 同款严格纪律）

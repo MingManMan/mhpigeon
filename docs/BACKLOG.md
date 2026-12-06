@@ -3,11 +3,11 @@
 终审/评审留档，按优先级排列。修任一条前先读 `docs/DECISIONS.md` 相关行与 `AGENTS.md` 红线。
 
 ## 行为面（P2 处理）
-- **422 旁路**：axum `Json` 体反序列化失败回 `422 {"detail":...}`，非 ApiError `{"error":code}` 契约（全端点字段级缺失统一受影响）。方案=custom rejection 包装 Json extractor。终审 Important-5，测试已钉死现状（p1_locks.rs）。
+- ~~422 旁路~~ **P2-5 已收编**：`crate::http::json::Json` 统一包装，反序列化失败 400 bad_request（DECISIONS 2026-12-06，测试 p2_backlog + p1_locks 改写钉死）。
 - **限额 per-group 化**：现全局 settings（表无 gid 列）；PATCH 走群路由仅为鉴权+审计定位。DECISIONS 已记"收紧留 P2"。
 - **settings 改动人权限**：P1 任何成员可改（audit 留痕即控）；P2 考虑仅群主/白名单。
-- **未知键静默忽略**：PATCH settings 请求体 serde 只认两键，多余键被吞不 400。可加 `deny_unknown_fields`。
-- **online 窗口**：status `online` 90s 硬编码常数（routes.rs），无负向测试；考虑进 settings。
+- ~~未知键静默忽略~~ **P2-5 已收编**：flatten 收集非白名单键→400 零写痕（DECISIONS 2026-12-06，p2_backlog 钉死）。
+- ~~online 窗口~~ **P2-5 已动态化**：settings.online_window_s 5..=3600 秒，缺键回退 90；`<=` 含端点语义未变（DECISIONS 2026-12-06，边界+调窗测试钉死）。
 
 ## 工程面（边缘场景，出现再修）
 - **pragma_update 在 commit 后**（db/mod.rs）：断电落在 commit~版本推进之间，重跑迁移 `CREATE TABLE`（002 无 IF NOT EXISTS）会红。修法=版本推进入同一事务或迁移全改幂等。
@@ -17,5 +17,10 @@
 - **CLI exit 2**（clap 用法错）无端到端测试（代码路径存在，cli/mod.rs）。
 - **vrun.sh 依赖外部 vmsh**：仓库自含性缺口，R4-M1 开源要求"陌生 AI clone 即用"——P4 发布前内置或文档化到 TESTING.md。
 
+- **validate_url 内部 Err 串复用**（终审 M-2）：host 缺失返回 `Err("bad_scheme")`（notify.rs:72-74），对外统一映射 400 无契约影响；P3 加 `empty_host` 串提升可读性。
+- **SSRF 非标字面 IP 形声明缺句**（终审 M-3）：`http://127.1`/`http://0x7f000001` 在 is_private_literal parse 失败按域名放行（inet_aton 家族可解为回环）；属"只做字面 IP 判定"已声明限制的子情形，P3 SECURITY.md §2 加一句点名。
+- **GUI 辅助 id 未入契约册**（终审 M-4）：secret-line/secret-copy 与 7 个 pane-* 视图根不在 p2_static IDS[29]；P3 上 GUI E2E 时补录。
+
 ## 测试环境
 - pigeon-test VM 未入 git（本机资产）：TESTING.md 需含从零重建三台 VM 的步骤（P4）。
+- [ ] invite_token 经 GET 群详情对任意成员可见=成员可转邀（产品语义选择，GUI 邀请复制区依赖此）；P3 收紧为群设置 allow_invite_share（默认开），终审已知 | P3

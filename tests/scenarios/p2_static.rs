@@ -1,0 +1,91 @@
+use super::common::TestApp;
+
+/// P2-4a/4b/6.5 契约 id 全清单——与 src/http/static/index.html 的 id 属性逐字对齐，一个不能少（只增不删）。
+const IDS: [&str; 29] = [
+    "app",
+    "server-url",
+    "invite-input",
+    "copy-invite",
+    "create-block",
+    "join-block",
+    "known-groups",
+    "tabs",
+    "msg-stream",
+    "send-input",
+    "level-select",
+    "to-select",
+    "members-list",
+    "progress-list",
+    "prog-input",
+    "prog-pct",
+    "locks-table",
+    "invite-view",
+    "shown-once-note",
+    "toast",
+    "lang-btn",
+    "admin-token-input",
+    "audit-table",
+    "notify-url-input",
+    "notify-save-btn",
+    "block-banner",
+    "empty-note",
+    "admin-token-save",
+    "admin-token-state",
+];
+
+/// 静态 GET：返回 (status, content-type, body, cache-control)。
+/// 非 2xx 走 ureq::Error::Status 分支但响应体/头照样可读（404 断言用）。
+fn get(app: &TestApp, path: &str) -> (u16, String, String, Option<String>) {
+    let u = format!("{}{}", app.url, path);
+    let r = match ureq::get(&u).call() {
+        Ok(r) => r,
+        Err(ureq::Error::Status(_, r)) => r,
+        Err(e) => panic!("get {path}: {e}"),
+    };
+    let status = r.status();
+    let ct = r.header("content-type").unwrap_or("").to_string();
+    let cc = r.header("cache-control").map(str::to_string);
+    (status, ct, r.into_string().unwrap_or_default(), cc)
+}
+
+#[test]
+fn static_serves_index() {
+    let app = TestApp::start();
+    let (s, ct, body, _) = get(&app, "/");
+    assert_eq!(s, 200);
+    assert!(ct.contains("text/html"), "content-type={ct}");
+    let missing: Vec<&str> = IDS
+        .iter()
+        .copied()
+        .filter(|k| !body.contains(&format!("id=\"{k}\"")))
+        .collect();
+    assert!(missing.is_empty(), "missing contract ids: {missing:?}");
+}
+
+#[test]
+fn static_no_store_and_index_alias() {
+    let app = TestApp::start();
+    let (s1, _, b1, cc1) = get(&app, "/");
+    let (s2, _, b2, cc2) = get(&app, "/index.html");
+    assert_eq!((s1, s2), (200, 200));
+    assert_eq!(b1, b2, "/index.html 必须与 / 逐字相等");
+    assert_eq!(cc1.as_deref(), Some("no-store"));
+    assert_eq!(cc2.as_deref(), Some("no-store"));
+}
+
+#[test]
+fn unknown_path_404() {
+    let app = TestApp::start();
+    let (s, _, _, _) = get(&app, "/nope");
+    assert_eq!(s, 404);
+}
+
+#[test]
+fn static_has_no_external_resources() {
+    let app = TestApp::start();
+    let (_, _, body, _) = get(&app, "/");
+    assert!(!body.contains("src=\"http"), "禁止外部 src");
+    assert!(!body.contains("href=\"http"), "禁止外部 href");
+    assert!(!body.contains("<link"), "禁止 <link>");
+    assert!(!body.contains("<script src"), "禁止外链脚本");
+}

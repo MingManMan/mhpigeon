@@ -6,13 +6,14 @@ use std::path::Path;
 use rusqlite::{Connection, Result};
 
 /// 当前 schema 版本（内嵌迁移列表的终点）。
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 const MIG_1: &str = include_str!("migrations/001_init.sql");
 const MIG_2: &str = include_str!("migrations/002_p1.sql");
+const MIG_3: &str = include_str!("migrations/003_p2.sql");
 
 /// 内嵌迁移列表：(目标版本号, SQL)，必须按版本升序。
-const MIGRATIONS: &[(&str, &str)] = &[("1", MIG_1), ("2", MIG_2)];
+const MIGRATIONS: &[(&str, &str)] = &[("1", MIG_1), ("2", MIG_2), ("3", MIG_3)];
 
 /// 读库 schema 版本（PRAGMA user_version）。
 pub fn user_version(conn: &Connection) -> Result<i64> {
@@ -165,8 +166,9 @@ mod tests {
             migrate_for_test(&c, &[("1", MIG_1)]).unwrap();
         }
         let conn = open(&p).unwrap();
-        assert_eq!(user_version(&conn).unwrap(), 2);
-        for t in ["leases", "audit", "resources"] {
+        // P2-2 版本推进：open 一路迁到 SCHEMA_VERSION（现=3），断言改用常量防再硬编码漂移。
+        assert_eq!(user_version(&conn).unwrap(), SCHEMA_VERSION);
+        for t in ["leases", "audit", "resources", "webhook_outbox", "progress"] {
             let n: i64 = conn.query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
                 [t],

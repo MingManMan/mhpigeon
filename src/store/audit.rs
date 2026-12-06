@@ -28,6 +28,11 @@ pub mod action {
     pub const RESOURCE_RELEASE: &str = "resource_release";
     pub const AUDIT_READ: &str = "audit_read";
     pub const SETTING_CHANGE: &str = "setting_change";
+    /// P2-2：webhook 注册/注销（detail={"url":u}——url 非消息正文，红线不忌）。
+    pub const NOTIFY_SET: &str = "notify_set";
+    pub const NOTIFY_CLEAR: &str = "notify_clear";
+    /// P2-6：admin 换发邀请码（member_id=null，detail={"by":"admin"}）。
+    pub const INVITE_RESET: &str = "invite_reset";
     /// 全集清单——新增埋点动作必须同时进这里，评审对照此表核对。
     pub const ALL: &[&str] = &[
         GROUP_CREATE,
@@ -40,6 +45,9 @@ pub mod action {
         RESOURCE_RELEASE,
         AUDIT_READ,
         SETTING_CHANGE,
+        NOTIFY_SET,
+        NOTIFY_CLEAR,
+        INVITE_RESET,
     ];
 }
 
