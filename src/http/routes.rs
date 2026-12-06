@@ -350,6 +350,7 @@ pub async fn status(
 /// admin 鉴权（P1-5 定案，P2-6 起两 admin 端点共用唯一入口）：settings 键
 /// `admin_token` 未配置→503 admin_not_configured（先于比对）；Bearer 常数时间
 /// 比对不符→401 admin_unauthorized。调用方须已持 db 锁。
+/// INV12：此函数是 admin_token 明文唯一消费点，读值禁转写响应/审计。
 fn require_admin(db: &rusqlite::Connection, headers: &axum::http::HeaderMap) -> ApiResult<()> {
     let stored = crate::store::setting_str(db, "admin_token").ok_or(ApiError::AdminNotConfigured)?;
     let bearer = headers
@@ -508,7 +509,8 @@ pub async fn lock_release(
 
 /// P1-7 限额修改请求体：至少含一键（`{}`→400）。P2-2 扩 webhook_allow_private
 /// （值仅 "0"/"1"，SSRF 私网闸开关，读取端回退 "1"=放行，不加 001 seed 行——见 DECISIONS）；
-/// P2-5 收编双债：未知键经 flatten 收集、非空即 400（原静默忽略）+ online_window_s 第四限额键。
+/// P2-5 收编双债：未知键经 flatten 收集、非空即 400（原静默忽略）+ online_window_s 第四限额键；
+/// P2-6.5 第五键 admin_token=write-only 秘密键（INV12，语义见 patch_settings doc）。
 #[derive(Deserialize)]
 pub struct PatchSettingsReq {
     #[serde(default)]
@@ -519,8 +521,23 @@ pub struct PatchSettingsReq {
     pub webhook_allow_private: Option<String>,
     #[serde(default)]
     pub online_window_s: Option<i64>,
+    #[serde(default, deserialize_with = "de_admin_token_field")]
+    pub admin_token: Option<Option<String>>,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
+}
+/// serde 律同 de_url_field（键存在才被调）：缺键=None（不动），显式 null=Some(None)
+/// （清除），串=Some(Some(s))；其余类型 Err→json.rs 统一折 400 bad_request。
+fn de_admin_token_field<'de, D>(d: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize;
+    match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Null => Ok(Some(None)),
+        serde_json::Value::String(s) => Ok(Some(Some(s))),
+        _ => Err(serde::de::Error::custom("admin_token must be string or null")),
+    }
 }
 
 /// PATCH /v1/groups/{gid}/settings（P1-7）：运行时改限额。**全局限额语义**——
@@ -530,8 +547,10 @@ pub struct PatchSettingsReq {
 /// 范围钉死 rate 1..=10000、bytes 1024..=1048576、online_window_s 5..=3600（闭区间）。
 /// 成功每键一行
 /// setting_change 审计（old=写入前生效值，缺键时=回退默认），写入序固定
-/// rate→bytes→wap→online_window_s（审计行序确定，场景测试钉死）。被拒 400 不留痕（承 P1-5 律）。
-/// 响应=四键完整生效快照（含未改键）。
+/// rate→bytes→wap→online_window_s→admin_token（审计行序确定，场景测试钉死）。被拒 400 不留痕（承 P1-5 律）。
+/// 响应=五键完整生效快照（含未改键）。admin_token 为 write-only 秘密键（P2-6.5/INV12）：
+/// 空串或显式 null=清除（DELETE 行），非空=设置（字符数 16..=256），快照回显恒 "***"/null，
+/// 该键审计 detail 只记 {"key","changed":true} 无 old/new。
 pub async fn patch_settings(
     State(state): State<Arc<AppState>>,
     ctx: MemberCtx,
@@ -546,6 +565,7 @@ pub async fn patch_settings(
         && req.message_max_bytes.is_none()
         && req.webhook_allow_private.is_none()
         && req.online_window_s.is_none()
+        && req.admin_token.is_none()
     {
         return Err(ApiError::BadRequest); // 至少含一键
     }
@@ -562,6 +582,13 @@ pub async fn patch_settings(
     // P2-5 第四键：online 窗口秒数，闭区间 5..=3600（下限防 1s 抖动闪断，上限 1h）
     if req.online_window_s.is_some_and(|v| !(5..=3600).contains(&v)) {
         return Err(ApiError::BadRequest);
+    }
+    // P2-6.5 第五键：清除路（显式 null/空串）无长度校验；非空=字符数 16..=256 闭区间，
+    // 越界 400 整体零写痕（校验先于取锁，INV09 同律）。
+    if let Some(Some(s)) = &req.admin_token {
+        if !s.is_empty() && !(16..=256).contains(&s.chars().count()) {
+            return Err(ApiError::BadRequest);
+        }
     }
     let db = state.db.lock().await;
     if let Some(new) = req.rate_limit_per_min {
@@ -627,7 +654,25 @@ pub async fn patch_settings(
             json!({"key": "online_window_s", "old": old, "new": new}),
         )?;
     }
+    // P2-6.5 第五键 admin_token（写入序固定第五，审计行序确定承四键律）：
+    // INV12 站点——audit detail 无 old/new（明文禁入审计）；清除=DELETE 行而非写
+    // 空值（空值行会被空 Bearer 在 constant_time_eq 穿透，见 store::delete_setting）。
+    if let Some(at) = &req.admin_token {
+        match at.as_deref().filter(|s| !s.is_empty()) {
+            Some(v) => crate::store::set_setting_str(&db, "admin_token", v)?,
+            None => crate::store::delete_setting(&db, "admin_token")?,
+        }
+        crate::store::audit::record(
+            &db,
+            &*state.clock,
+            &ctx.gid,
+            Some(ctx.member_id),
+            crate::store::audit::action::SETTING_CHANGE,
+            json!({"key": "admin_token", "changed": true}),
+        )?;
+    }
     // 完整生效快照：读回（缺键时=回退默认，与 send 实际执行值同路）。
+    // INV12：admin_token 不回显明文——已配置恒 "***"、未配置 null（明文唯一读端=require_admin）。
     Ok(Json(json!({
         "rate_limit_per_min": crate::store::setting_i64(
             &db,
@@ -646,6 +691,7 @@ pub async fn patch_settings(
             "online_window_s",
             crate::store::DEFAULT_ONLINE_WINDOW_S
         ),
+        "admin_token": crate::store::setting_str(&db, "admin_token").map(|_| "***"),
     })))
 }
 

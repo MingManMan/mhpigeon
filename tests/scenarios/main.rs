@@ -8,6 +8,7 @@ mod p1_watch;
 mod p2_backlog;
 mod p2_invite_reset;
 mod p2_progress;
+mod p2_secrets;
 mod p2_static;
 mod p2_stream;
 mod p2_webhook;

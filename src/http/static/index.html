@@ -255,7 +255,11 @@ border-radius:10px;padding:10px 16px;font-size:14px;max-width:88vw;box-shadow:0 
     <div id="pane-admin" class="pane scrolly" role="tabpanel" hidden>
      <div class="stack" style="margin-bottom:12px">
       <input id="admin-token-input" type="password" autocomplete="off" data-i18n-ph="admin_ph">
-      <button id="admin-load-btn" type="button" data-i18n="admin_btn"></button>
+      <div class="row">
+       <button id="admin-token-save" type="button" data-i18n="admin_tok_save"></button>
+       <button id="admin-load-btn" type="button" data-i18n="admin_btn"></button>
+      </div>
+      <div id="admin-token-state" class="note"></div>
       <div id="admin-note" class="note"></div>
      </div>
      <table id="audit-table" class="tb"><thead><tr>
@@ -272,7 +276,7 @@ border-radius:10px;padding:10px 16px;font-size:14px;max-width:88vw;box-shadow:0 
 (function () {
 'use strict';
 var $ = function (id) { return document.getElementById(id); };
-var LS_G = 'pigeon.groups', LS_L = 'pigeon.lang', SS_A = 'pigeon.admin';
+var LS_G = 'pigeon.groups', LS_L = 'pigeon.lang', SS_A = 'pigeon.admin', LS_AT = 'pigeon.adminset';
 var I18N = {
  en: {
   server_url: 'Server URL', join_title: 'Join with invite', create_title: 'Create a group',
@@ -298,6 +302,10 @@ var I18N = {
   notify_save: 'Register', notify_clear: 'Unregister', notify_saved: 'Saved',
   admin_ph: 'Admin token', admin_btn: 'Load audit', au_ts: 'Time', au_action: 'Action',
   au_member: 'Member', au_detail: 'Detail', au_empty: 'Load the last 50 audit events.',
+  admin_tok_save: 'Save token to server', admin_tok_saved: 'Admin token saved',
+  admin_tok_cleared: 'Admin token cleared', admin_tok_set: 'Server admin token: configured ***',
+  admin_tok_unset: 'Server admin token: not configured (never echoed back — re-type to overwrite)',
+  admin_confirm_clear: 'Clear the server admin token? Audit and invite reset stop working until a new one is saved.',
   block_banner: '🔴 {n} message(s) need your reply', m_owes: 'awaiting {n}', m_owedme: 'owes you {n}',
   long_gone: 'long gone', rel_now: 'just now', rel_min: '{n} min ago', rel_hour: '{n} h ago',
   empty_messages: 'No messages yet — say hi 👋', empty_members: 'No members yet.',
@@ -337,6 +345,10 @@ var I18N = {
   notify_save: '注册', notify_clear: '注销', notify_saved: '已保存',
   admin_ph: '管理员令牌', admin_btn: '载入审计', au_ts: '时间', au_action: '动作',
   au_member: '成员', au_detail: '详情', au_empty: '点击载入最近 50 条审计。',
+  admin_tok_save: '保存令牌到服务器', admin_tok_saved: '管理员令牌已保存',
+  admin_tok_cleared: '管理员令牌已清除', admin_tok_set: '服务器管理员令牌：已配置 ***',
+  admin_tok_unset: '服务器管理员令牌：未配置（明文不回读——重新输入即覆盖）',
+  admin_confirm_clear: '确定清除服务器管理员令牌？清除后审计与邀请重置将停用，直到保存新令牌。',
   block_banner: '🔴 有 {n} 条消息等你回复', m_owes: '待回 {n}', m_owedme: '欠我 {n}',
   long_gone: '久未在线', rel_now: '刚刚', rel_min: '{n} 分钟前', rel_hour: '{n} 小时前',
   empty_messages: '还没有消息 — 打个招呼吧 👋', empty_members: '暂无成员。',
@@ -466,6 +478,7 @@ function setActiveTab(name) {
  if (name === 'resources') refreshLocks();
  if (name === 'invite') renderInvite();
  if (name === 'notify') refreshNotify();
+ if (name === 'admin') renderAdminState();
 }
 document.querySelectorAll('#tabs [role=tab]').forEach(function (b) {
  b.addEventListener('click', function () { setActiveTab(b.dataset.tab); });
@@ -833,6 +846,24 @@ function renderAudit(rows) {
   tb.appendChild(tr);
  });
 }
+// INV12：admin_token 明文不回读——state 只反映本地是否存过（保存/清除成功时更新，
+// load 成功即服务器已配置的旁证）；PATCH 语义：非空=设置，空串经确认后发 null=清除。
+function renderAdminState() {
+ $('admin-token-state').textContent =
+  localStorage.getItem(LS_AT) === '1' ? t('admin_tok_set') : t('admin_tok_unset');
+}
+$('admin-token-save').addEventListener('click', async function () {
+ if (!cur) { toast(t('no_cred'), 'err'); return; }
+ var v = $('admin-token-input').value.trim();
+ if (!v && !confirm(t('admin_confirm_clear'))) return;
+ try {
+  await api('/v1/groups/' + encodeURIComponent(cur.gid) + '/settings',
+   { method: 'PATCH', body: { admin_token: v || null } });
+  if (v) { localStorage.setItem(LS_AT, '1'); toast(t('admin_tok_saved')); }
+  else { localStorage.removeItem(LS_AT); $('admin-token-input').value = ''; sessionStorage.removeItem(SS_A); toast(t('admin_tok_cleared')); }
+  renderAdminState();
+ } catch (e) { toast(errText(e), 'err'); }
+});
 $('admin-load-btn').addEventListener('click', async function () {
  var tok = $('admin-token-input').value.trim();
  if (tok) sessionStorage.setItem(SS_A, tok); else sessionStorage.removeItem(SS_A);
@@ -840,7 +871,12 @@ $('admin-load-btn').addEventListener('click', async function () {
  try {
   var v = await api('/v1/audit?limit=50', { auth: false, bearer: tok });
   renderAudit(v.entries || []);
+  // load 200=服务器确已配置：同步本地 state 记录（手工 SQL 配置也能被 GUI 正确显示）。
+  localStorage.setItem(LS_AT, '1'); renderAdminState();
  } catch (e) {
+  // 503=服务器未配置、401=已配置但 token 不符——两态都是 state 的强旁证。
+  if (e.status === 503) { localStorage.removeItem(LS_AT); renderAdminState(); }
+  else if (e.status === 401) { localStorage.setItem(LS_AT, '1'); renderAdminState(); }
   if (e.status === 503) $('admin-note').textContent = t('err_admin_not_configured');
   else if (e.status === 401) $('admin-note').textContent = t('err_admin_unauthorized');
   else toast(errText(e), 'err');
