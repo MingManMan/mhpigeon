@@ -221,7 +221,7 @@ border-radius:10px;padding:10px 16px;font-size:14px;max-width:88vw;box-shadow:0 
      <ul id="progress-list" class="plain"></ul>
      <form id="prog-form" class="row" style="margin-top:12px">
       <input id="prog-input" type="text" style="flex:3" data-i18n-ph="prog_ph">
-      <input id="prog-pct" type="number" min="0" max="100" step="1" style="flex:0 0 84px;width:84px" data-i18n-ph="prog_pct_ph">
+      <input id="prog-pct" type="number" min="0" max="100" step="1" style="flex:0 0 132px;width:132px" data-i18n-ph="prog_pct_ph">
       <button id="prog-btn" type="submit" data-i18n="prog_btn"></button>
       <div id="prog-pct-err" class="perr" style="flex:1 0 100%" hidden></div>
      </form>
@@ -296,7 +296,7 @@ var I18N = {
   tab_invite: 'Invite', tab_notify: 'Webhook', tab_admin: 'Admin', members_title: 'Members',
   unread: 'unread', unread_them: 'them:', watching: 'watching', me: 'me', dm_tag: 'DM', ack: 'Ack', acked: '✓',
   send_ph: 'Message…', send_btn: 'Send', to_all: 'All', lv0: 'Normal', lv1: 'Important', lv2: 'Blocking',
-  prog_ph: 'Current progress…', prog_pct_ph: '%', prog_btn: 'Report', empty_progress: 'No progress yet.',
+  prog_ph: 'Current progress…', prog_pct_ph: 'pct 0-100 (optional)', prog_btn: 'Report', empty_progress: 'No progress yet.',
   prog_pct_err: 'Percent must be a whole number from 0 to 100.',
   lk_type: 'Type', lk_value: 'Value', lk_note: 'Note', lk_holder: 'Holder', lk_release: 'Release',
   lk_add: 'Register', empty_locks: 'No active slots.',
@@ -340,7 +340,7 @@ var I18N = {
   tab_invite: '邀请', tab_notify: '推送', tab_admin: '管理', members_title: '成员',
   unread: '未读', unread_them: '对方未读', watching: '值守', me: '本人', dm_tag: '私信', ack: '回执', acked: '✓',
   send_ph: '说点什么…', send_btn: '发送', to_all: '全体', lv0: '普通', lv1: '重要', lv2: '阻塞',
-  prog_ph: '当前进展…', prog_pct_ph: '%', prog_btn: '上报', empty_progress: '暂无进度上报。',
+  prog_ph: '当前进展…', prog_pct_ph: '百分比 0-100 可选', prog_btn: '上报', empty_progress: '暂无进度上报。',
   prog_pct_err: '百分比须为 0–100 的整数。',
   lk_type: '类型', lk_value: '标识', lk_note: '备注', lk_holder: '持有者', lk_release: '释放',
   lk_add: '登记', empty_locks: '暂无活跃资源位。',
