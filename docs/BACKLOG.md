@@ -25,3 +25,5 @@
 - pigeon-test VM 未入 git（本机资产）：TESTING.md 需含从零重建三台 VM 的步骤（P4）。
 - ~~invite_token 经 GET 群详情对任意成员可见=成员可转邀~~ **P3-6 定案 close（终审错记改述）**：代码**无 GET 群详情端点**，token 明文响应面仅建群一次性+admin reset 两处（与 SECURITY.md §3 一致，"任意成员可见"不成立）。第六键 allow_invite_share（缺省开）已落地=展示策略闸（键 0 成员面恒无 token，join 不受闸=遮蔽非作废；DECISIONS 2026-12-06，p3_invite_share 钉死）| ~~P3~~ done
 - [x] per-成员未读表：acked_at 为消息级全局单点，第三人先读/先 ack 会使他人行「对方未读」提前清零（GUI autoAck 后此效应更可见）；如需真 per-成员已读需新表 msg_reads(member_id,msg_id)——表结构改动，P4+ 命题，GUI 列文案已按此语义写「对方未读」 | 2026-12-06 热修偏离 2 提请知悉 | **CLOSED 0.4.2：msg_reads 表重构落地，外部 T3 18/18 验收通过（tests/external/）**
+- B-01 [GUI/契约小扩] 已回执态刷新丢失（W1-a F1，mini 实证 button.ack[data-mid=83] 刷新复位）：stream/poll 消息体不含 per-成员回执态，"✓"只活内存。正解=MessageOut 增 `acked_by_me` 布尔（msg_reads EXISTS；新字段向后兼容=D-READ-d 只冻既有字段），记 DECISIONS+改 GUI 渲染。
+- B-02 [GUI 文案/语义] 本人行「未读 N」实为「待我回执 level2 数」（随 pending_blocks 同步，W1-a F2）：修 bind 或改文案「待回执 N」；改前先核 store::status 本人行该字段真实语义（防 GUI 背锅服务端漂移）。
