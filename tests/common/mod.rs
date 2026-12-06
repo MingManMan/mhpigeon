@@ -65,6 +65,8 @@ impl TestApp {
         let u = format!("{}{}", self.url, path);
         let mut r = match m {
             "POST" => self.agent.post(&u),
+            // P1-7：PATCH 分支（ureq 2.12 Agent::patch）——最小扩展，GET/POST 路径不动。
+            "PATCH" => self.agent.patch(&u),
             _ => self.agent.get(&u),
         };
         if let Some((id, sec)) = &auth {

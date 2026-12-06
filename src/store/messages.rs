@@ -59,11 +59,15 @@ pub fn send(
     body: String,
     clock: &dyn Clock,
 ) -> ApiResult<Message> {
-    let max_bytes = crate::store::setting_i64(conn, "message_max_bytes");
+    // 限额每次从 settings 表读（P1-7 动态化：PATCH 即生效，无需重启）；
+    // 缺键回退出厂默认（终审 Minor⑪），回退值单一来源 = store::DEFAULT_* const。
+    let max_bytes =
+        crate::store::setting_i64(conn, "message_max_bytes", crate::store::DEFAULT_MESSAGE_MAX_BYTES);
     if body.len() as i64 > max_bytes {
         return Err(ApiError::MessageTooLarge);
     }
-    let limit = crate::store::setting_i64(conn, "rate_limit_per_min");
+    let limit =
+        crate::store::setting_i64(conn, "rate_limit_per_min", crate::store::DEFAULT_RATE_LIMIT_PER_MIN);
     let now = clock.now_ms() as i64;
     let since = now - 60_000;
     let recent: i64 = conn.query_row(
@@ -300,6 +304,59 @@ mod tests {
         ck.advance(61_000);
         send(&c, a, None, 0, "m".into(), &ck).unwrap();
     }
+    #[test]
+    fn settings_seed_defaults_or_fallback() {
+        // 限额生效值两条路都对（终审 Minor⑪ 钉死为行为）：
+        // ①seed 路——fresh 库两键由 001_init.sql 灌入 60/65536；②回退路——删键模拟
+        // settings 缺键，send 仍须按出厂默认生效（而不是 0 一律拒收）。
+        let (c, _gid, inv, ck) = setup();
+        let a = member(&c, &inv, "a", &ck);
+        let mut st = c
+            .prepare(
+                "SELECT key, value FROM settings \
+                 WHERE key IN ('rate_limit_per_min','message_max_bytes') ORDER BY key",
+            )
+            .unwrap();
+        let rows: Vec<(String, String)> = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                ("message_max_bytes".to_string(), "65536".to_string()),
+                ("rate_limit_per_min".to_string(), "60".to_string()),
+            ],
+            "001 seed 值必须是 60/65536"
+        );
+        // seed 路生效：小 body、窗内远未到 60 条 → 放行
+        send(&c, a, None, 0, "x".into(), &ck).unwrap();
+        // 回退路生效：删两键后 send 仍须按出厂默认放行（现状缺键→0 → 必红）
+        c.execute(
+            "DELETE FROM settings WHERE key IN ('rate_limit_per_min','message_max_bytes')",
+            [],
+        )
+        .unwrap();
+        send(&c, a, None, 0, "y".into(), &ck)
+            .expect("缺键必须回退出厂默认 60/65536，而不是 0 一律拒收");
+    }
+
+    #[test]
+    fn send_uses_tuned_limit() {
+        // 限额动态读取：UPDATE settings rate=3 后同窗第 4 条 Err(RateLimited)、第 3 条 Ok。
+        // MockClock 冻结=窗口永在当下；setup 不发信，窗内计数=仅本循环（61 条基线教训）。
+        let (c, _gid, inv, ck) = setup();
+        let a = member(&c, &inv, "a", &ck);
+        c.execute("UPDATE settings SET value='3' WHERE key='rate_limit_per_min'", []).unwrap();
+        for i in 1..=3 {
+            send(&c, a, None, 0, format!("m{i}"), &ck)
+                .unwrap_or_else(|e| panic!("第 {i} 条应 Ok，实际 Err({e:?})"));
+        }
+        let e = send(&c, a, None, 0, "m4".into(), &ck).unwrap_err();
+        assert_eq!(e.code(), "rate_limited", "第 4 条必 RateLimited（settings 改 3 即生效）");
+    }
+
     #[test]
     fn level_passthrough_and_ack_one_sets_acked_at() {
         let (c, gid, inv, ck) = setup();

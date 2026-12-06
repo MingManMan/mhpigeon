@@ -27,6 +27,7 @@ pub mod action {
     pub const RESOURCE_REGISTER: &str = "resource_register";
     pub const RESOURCE_RELEASE: &str = "resource_release";
     pub const AUDIT_READ: &str = "audit_read";
+    pub const SETTING_CHANGE: &str = "setting_change";
     /// 全集清单——新增埋点动作必须同时进这里，评审对照此表核对。
     pub const ALL: &[&str] = &[
         GROUP_CREATE,
@@ -38,6 +39,7 @@ pub mod action {
         RESOURCE_REGISTER,
         RESOURCE_RELEASE,
         AUDIT_READ,
+        SETTING_CHANGE,
     ];
 }
 

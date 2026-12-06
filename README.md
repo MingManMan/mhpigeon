@@ -42,6 +42,7 @@ VM=node2 ./vrun.sh           # 换 VM
 | GET | `/v1/groups/{gid}/locks` | 活跃资源清单 `{resources:[...]}`（仅未释放，id 升序） | 成员 |
 | POST | `/v1/groups/{gid}/locks/{id}/release` | 释放资源位（**仅登记人本人**→200 `{}`；非本人→403 forbidden；不存在/组不符/已释放→404 resource_not_found） | 成员 |
 | GET | `/v1/audit?gid=&limit=&before_id=` | 审计流水（id 倒序；limit 缺省 50、<1→400、>500 钳 500；before_id 翻页游标；gid 缺省=全组）→ `{entries:[{id,ts,gid,member_id,action,detail}]}`；detail 永不含消息正文（send 只记 msg_id/to/level/size） | admin Bearer token（settings 键 `admin_token`，未配置→503） |
+| PATCH | `/v1/groups/{gid}/settings` | 运行时改限额 `{rate_limit_per_min?: 1..=10000, message_max_bytes?: 1024..=1048576}`，**至少含一键**；空 body/任一越界→400 **整体拒绝原值不变**（校验先于写入，INV09）；每改一键落 `setting_change` 审计（detail=old/new）；响应=两键**完整生效快照**（含未改键）；缺键回退出厂默认 60/65536。**限额为全局生效**（settings 表无 gid 列，所有群共用；per-group 留 P2，见 DECISIONS） | 成员（P1 任何成员可改，审计留痕即控） |
 | GET | `/healthz` | 存活 | 无 |
 
 成员鉴权头：`X-Pigeon-Member: <id>` + `X-Pigeon-Secret: <secret>`。错误统一 `{"error":"<稳定码>"}`（400/401/403/404/409/429/500），码表见 `src/error.rs`。
@@ -59,7 +60,7 @@ mhpigeon doctor --db <path> [--json]          # 离线体检：integrity/schema/
 src/{main,lib,state,clock,error,doctor}.rs   顶层
 src/db/          打开+内嵌迁移（PRAGMA user_version，迁移前热备）
 src/store/       纯 SQLite 逻辑（groups/members/messages；时间一律注入 Clock）
-src/http/        axum 路由+成员鉴权（13 端点）
+src/http/        axum 路由+成员鉴权（14 端点）
 tests/           集成测试（真 HTTP+随机端口+MockClock）+ scenarios/ 验收剧本
 vrun.sh          测试门禁：VM 内执行（见上）
 ```

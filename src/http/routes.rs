@@ -1,4 +1,4 @@
-//! 14 个 handler：全部 Json 进出；DB 一律经 `state.db.lock().await`（单写者 by design）。
+//! 15 个 handler：全部 Json 进出；DB 一律经 `state.db.lock().await`（单写者 by design）。
 //! 例外：watch 长轮询按轮次取锁（每轮 lock→poll→drop→sleep），绝不持锁跨 sleep。
 //! store 错误经 ApiError 的 IntoResponse 自动输出 {"error": code}。
 use std::collections::HashMap;
@@ -410,4 +410,84 @@ pub async fn lock_release(
         json!({"id": id}),
     )?;
     Ok(Json(json!({})))
+}
+
+/// P1-7 限额修改请求体：两键均可选、至少含一键（`{}`→400）。
+#[derive(Deserialize)]
+pub struct PatchSettingsReq {
+    #[serde(default)]
+    pub rate_limit_per_min: Option<i64>,
+    #[serde(default)]
+    pub message_max_bytes: Option<i64>,
+}
+
+/// PATCH /v1/groups/{gid}/settings（P1-7）：运行时改限额。**全局限额语义**——
+/// settings 表无 gid 列，所有群共用（路由挂组域仅为 MemberCtx 鉴权 + 审计定位，
+/// per-group 拆分留 P2，见 DECISIONS）；P1 任何成员可改，audit 留痕即控。
+/// 校验先于写入（INV09）：空 body 或任一越界→400 且一个键都不写（无半改动态）；
+/// 范围钉死 rate 1..=10000、bytes 1024..=1048576（闭区间）。成功每键一行
+/// setting_change 审计（old=写入前生效值，缺键时=回退默认），写入序固定
+/// rate 先 bytes 后（审计行序确定，场景测试钉死）。被拒 400 不留痕（承 P1-5 律）。
+/// 响应=两键完整生效快照（含未改键）。
+pub async fn patch_settings(
+    State(state): State<Arc<AppState>>,
+    ctx: MemberCtx,
+    Json(req): Json<PatchSettingsReq>,
+) -> ApiResult<Json<Value>> {
+    // 校验为纯函数判定，先于取锁——拒绝不占写锁。
+    if req.rate_limit_per_min.is_none() && req.message_max_bytes.is_none() {
+        return Err(ApiError::BadRequest); // 至少含一键
+    }
+    if req.rate_limit_per_min.is_some_and(|v| !(1..=10_000).contains(&v)) {
+        return Err(ApiError::BadRequest);
+    }
+    if req.message_max_bytes.is_some_and(|v| !(1024..=1_048_576).contains(&v)) {
+        return Err(ApiError::BadRequest);
+    }
+    let db = state.db.lock().await;
+    if let Some(new) = req.rate_limit_per_min {
+        let old = crate::store::setting_i64(
+            &db,
+            "rate_limit_per_min",
+            crate::store::DEFAULT_RATE_LIMIT_PER_MIN,
+        );
+        crate::store::set_setting_i64(&db, "rate_limit_per_min", new)?;
+        crate::store::audit::record(
+            &db,
+            &*state.clock,
+            &ctx.gid,
+            Some(ctx.member_id),
+            crate::store::audit::action::SETTING_CHANGE,
+            json!({"key": "rate_limit_per_min", "old": old, "new": new}),
+        )?;
+    }
+    if let Some(new) = req.message_max_bytes {
+        let old = crate::store::setting_i64(
+            &db,
+            "message_max_bytes",
+            crate::store::DEFAULT_MESSAGE_MAX_BYTES,
+        );
+        crate::store::set_setting_i64(&db, "message_max_bytes", new)?;
+        crate::store::audit::record(
+            &db,
+            &*state.clock,
+            &ctx.gid,
+            Some(ctx.member_id),
+            crate::store::audit::action::SETTING_CHANGE,
+            json!({"key": "message_max_bytes", "old": old, "new": new}),
+        )?;
+    }
+    // 完整生效快照：读回（缺键时=回退默认，与 send 实际执行值同路）。
+    Ok(Json(json!({
+        "rate_limit_per_min": crate::store::setting_i64(
+            &db,
+            "rate_limit_per_min",
+            crate::store::DEFAULT_RATE_LIMIT_PER_MIN
+        ),
+        "message_max_bytes": crate::store::setting_i64(
+            &db,
+            "message_max_bytes",
+            crate::store::DEFAULT_MESSAGE_MAX_BYTES
+        ),
+    })))
 }

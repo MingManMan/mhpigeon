@@ -1,10 +1,10 @@
-//! axum 路由装配：healthz + /v1 下 12 个端点（含 lease/lease.release/watch/audit/locks/lock.release）。状态 = Arc<AppState>。
+//! axum 路由装配：healthz + /v1 下 13 个端点（含 lease/lease.release/watch/audit/locks/lock.release/settings）。状态 = Arc<AppState>。
 pub mod auth;
 pub mod routes;
 
 use std::sync::Arc;
 
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 
 use crate::state::AppState;
 
@@ -28,5 +28,8 @@ pub fn router(state: Arc<AppState>) -> axum::Router {
         .route("/v1/groups/{gid}/locks/{id}/release", post(routes::lock_release))
         // P1-5：全局管理路径，admin Bearer token 独立鉴权（handler 内完成），无 MemberCtx。
         .route("/v1/audit", get(routes::audit_list))
+        // P1-7（INV09）：限额运行时修改。全局生效语义（settings 无 gid 列），
+        // 组域路由仅为鉴权上下文+审计定位，见 DECISIONS。
+        .route("/v1/groups/{gid}/settings", patch(routes::patch_settings))
         .with_state(state)
 }
