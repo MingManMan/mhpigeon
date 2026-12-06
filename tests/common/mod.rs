@@ -160,6 +160,24 @@ impl TestApp {
             }
         }
     }
+    /// P2-6：POST + 可选 Bearer（admin 写端点，无请求体）。
+    pub fn req_bearer_post(&self, path: &str, bearer: Option<&str>) -> (u16, Value) {
+        let u = format!("{}{}", self.url, path);
+        let mut r = self.agent.post(&u);
+        if let Some(t) = bearer {
+            r = r.set("Authorization", &format!("Bearer {t}"));
+        }
+        match r.call() {
+            Ok(o) => { let s = o.status(); (s, o.into_json().unwrap_or(Value::Null)) }
+            Err(e) => {
+                let (s, resp) = match e {
+                    ureq::Error::Status(code, r) => (code, Some(r)),
+                    ureq::Error::Transport(_) => (599u16, None),
+                };
+                (s, resp.and_then(|r| r.into_json().ok()).unwrap_or(Value::Null))
+            }
+        }
+    }
     /// P2-5：原文体请求——非法 JSON/截断体测试用（send_json 只发得出合法 JSON）。
     pub fn req_raw(&self, m: &str, path: &str, body: &str,
                    auth: Option<(i64, String)>) -> (u16, Value) {

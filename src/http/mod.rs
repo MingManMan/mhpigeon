@@ -45,6 +45,8 @@ pub fn router(state: Arc<AppState>) -> axum::Router {
         .route("/v1/groups/{gid}/locks/{id}/release", post(routes::lock_release))
         // P1-5：全局管理路径，admin Bearer token 独立鉴权（handler 内完成），无 MemberCtx。
         .route("/v1/audit", get(routes::audit_list))
+        // P2-6：admin 换发邀请码（require_admin 唯一鉴权路线）。
+        .route("/v1/groups/{gid}/invite/reset", post(routes::invite_reset))
         // P1-7（INV09）：限额运行时修改。全局生效语义（settings 无 gid 列），
         // 组域路由仅为鉴权上下文+审计定位，见 DECISIONS。
         .route("/v1/groups/{gid}/settings", patch(routes::patch_settings))

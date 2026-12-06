@@ -347,6 +347,22 @@ pub async fn status(
     Ok(Json(json!({ "group_id": ctx.gid, "members": arr, "awaiting_reply": awaiting })))
 }
 
+/// admin 鉴权（P1-5 定案，P2-6 起两 admin 端点共用唯一入口）：settings 键
+/// `admin_token` 未配置→503 admin_not_configured（先于比对）；Bearer 常数时间
+/// 比对不符→401 admin_unauthorized。调用方须已持 db 锁。
+fn require_admin(db: &rusqlite::Connection, headers: &axum::http::HeaderMap) -> ApiResult<()> {
+    let stored = crate::store::setting_str(db, "admin_token").ok_or(ApiError::AdminNotConfigured)?;
+    let bearer = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("");
+    if !crate::store::members::constant_time_eq(&stored, bearer) {
+        return Err(ApiError::AdminUnauthorized);
+    }
+    Ok(())
+}
+
 /// GET /v1/audit（P1-5）：管理查询端点，**不走 MemberCtx**——admin 是独立鉴权路径。
 /// 凭据 = settings 键 `admin_token`（本任务新增键；未配置→503 admin_not_configured）。
 /// Bearer token 常数时间比对（复用 store::members::constant_time_eq 手法）→ 401 admin_unauthorized。
@@ -377,16 +393,7 @@ pub async fn audit_list(
     let gid = q.get("gid").map(String::as_str);
 
     let db = state.db.lock().await;
-    let stored =
-        crate::store::setting_str(&db, "admin_token").ok_or(ApiError::AdminNotConfigured)?;
-    let bearer = headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .unwrap_or("");
-    if !crate::store::members::constant_time_eq(&stored, bearer) {
-        return Err(ApiError::AdminUnauthorized);
-    }
+    require_admin(&db, &headers)?;
     let entries = crate::store::audit::list(&db, gid, limit, before_id)?;
     // 读后写入（钉死语义）：全组查询 gid=None → 审计行记 "*"（audit.gid NOT NULL 特例约定）。
     crate::store::audit::record(
@@ -398,6 +405,28 @@ pub async fn audit_list(
         json!({"limit": limit}),
     )?;
     Ok(Json(json!({ "entries": entries })))
+}
+
+/// POST /v1/groups/{gid}/invite/reset（P2-6）：admin 换发邀请码，旧码即刻失效。
+/// 鉴权= require_admin 唯一路线；鉴权先于群存在性检查（401 与 404 分离可测）。
+/// 审计埋点：member_id=null（admin 动作无成员主体），主体记 detail.by。
+pub async fn invite_reset(
+    State(state): State<Arc<AppState>>,
+    Path(gid): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> ApiResult<Json<Value>> {
+    let db = state.db.lock().await;
+    require_admin(&db, &headers)?;
+    let token = crate::store::groups::regenerate_invite(&db, &gid, &*state.clock)?;
+    crate::store::audit::record(
+        &db,
+        &*state.clock,
+        &gid,
+        None,
+        crate::store::audit::action::INVITE_RESET,
+        json!({"by": "admin"}),
+    )?;
+    Ok(Json(json!({ "invite_token": token })))
 }
 
 /// P1-6 资源登记请求体：{"type":str,"value":str,"note"?:str}。type 是关键字故 r#type。
