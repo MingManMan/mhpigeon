@@ -67,6 +67,8 @@ white-space:pre-wrap;word-break:break-word;width:100%}
 .msg.imp .b{background:var(--imp);border-color:var(--imp-line)}
 .msg.block .b{background:var(--blk);border:2px solid var(--blk-line)}
 .msg .ack{margin-top:4px;min-height:30px;font-size:12px;padding:0 10px;background:transparent;color:var(--acc);border:1px solid var(--line)}
+.banner{margin:10px 14px 0;padding:8px 12px;background:var(--blk);border:1px solid var(--blk-line);border-radius:10px;
+color:#7f1d1d;font-size:14px;font-weight:600;cursor:pointer;flex-shrink:0}
 .sendbox{display:flex;gap:8px;align-items:flex-end;padding:10px 14px;background:var(--card);border-top:1px solid var(--line);flex-shrink:0}
 .sendbox textarea{flex:2;min-height:44px;max-height:120px;resize:vertical}
 .sendbox select{flex:0 0 auto;width:auto}
@@ -79,6 +81,9 @@ ul.plain{list-style:none}
 .mrow .nm{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mrow .kd{font-size:11px;color:var(--mut);border:1px solid var(--line);border-radius:6px;padding:1px 5px}
 .mrow .tail{margin-left:auto;color:var(--mut);font-size:12px;white-space:nowrap}
+.mrow.pending-me{background:var(--blk);border-radius:8px}
+.mrow.off{color:var(--off)}
+.mrow.stale{color:#d3d7dd}
 .prow{padding:10px 0;border-top:1px solid var(--line);font-size:14px}
 .prow:first-child{border-top:0}
 .prow .who{font-weight:700}
@@ -196,7 +201,8 @@ border-radius:10px;padding:10px 16px;font-size:14px;max-width:88vw;box-shadow:0 
 
    <main class="main">
     <div id="pane-messages" class="pane" role="tabpanel">
-     <div id="msg-stream" role="log" aria-live="polite"></div>
+     <div id="block-banner" class="banner" role="status" hidden></div>
+     <div id="msg-stream" role="log" aria-live="polite"><div id="empty-note" class="empty" data-i18n="empty_messages" hidden></div></div>
      <form id="send-form" class="sendbox">
       <textarea id="send-input" rows="1" data-i18n-ph="send_ph"></textarea>
       <select id="level-select" aria-label="level">
@@ -283,15 +289,18 @@ var I18N = {
   tab_invite: 'Invite', tab_notify: 'Webhook', tab_admin: 'Admin', members_title: 'Members',
   unread: 'unread', watching: 'watching', me: 'me', dm_tag: 'DM', ack: 'Ack', acked: '✓',
   send_ph: 'Message…', send_btn: 'Send', to_all: 'All', lv0: 'Normal', lv1: 'Important', lv2: 'Blocking',
-  prog_ph: 'Current progress…', prog_pct_ph: '%', prog_btn: 'Report', prog_empty: 'No progress yet.',
+  prog_ph: 'Current progress…', prog_pct_ph: '%', prog_btn: 'Report', empty_progress: 'No progress yet.',
   lk_type: 'Type', lk_value: 'Value', lk_note: 'Note', lk_holder: 'Holder', lk_release: 'Release',
-  lk_add: 'Register', lk_empty: 'No active slots.',
+  lk_add: 'Register', empty_locks: 'No active slots.',
   invite_own: 'This group was created here; its token is saved with your credential:',
   invite_no_token: 'The invite token is returned once at group creation and never readable via API. This credential holds none — ask the group creator or an admin.',
   notify_current: 'Current', notify_none: 'none', notify_ph: 'https://your-hook/endpoint',
   notify_save: 'Register', notify_clear: 'Unregister', notify_saved: 'Saved',
   admin_ph: 'Admin token', admin_btn: 'Load audit', au_ts: 'Time', au_action: 'Action',
   au_member: 'Member', au_detail: 'Detail', au_empty: 'Load the last 50 audit events.',
+  block_banner: '🔴 {n} message(s) need your reply', m_owes: 'awaiting {n}', m_owedme: 'owes you {n}',
+  long_gone: 'long gone', rel_now: 'just now', rel_min: '{n} min ago', rel_hour: '{n} h ago',
+  empty_messages: 'No messages yet — say hi 👋', empty_members: 'No members yet.',
   need_fields: 'Invite token and name are both required.',
   need_gid: 'No group id — open the full invite link (it carries gid=…) or create a group.',
   err_network: 'Network error — server unreachable?', err_bad_request: 'Bad request',
@@ -319,15 +328,18 @@ var I18N = {
   tab_invite: '邀请', tab_notify: '推送', tab_admin: '管理', members_title: '成员',
   unread: '未读', watching: '值守', me: '本人', dm_tag: '私信', ack: '回执', acked: '✓',
   send_ph: '说点什么…', send_btn: '发送', to_all: '全体', lv0: '普通', lv1: '重要', lv2: '阻塞',
-  prog_ph: '当前进展…', prog_pct_ph: '%', prog_btn: '上报', prog_empty: '暂无进度上报。',
+  prog_ph: '当前进展…', prog_pct_ph: '%', prog_btn: '上报', empty_progress: '暂无进度上报。',
   lk_type: '类型', lk_value: '标识', lk_note: '备注', lk_holder: '持有者', lk_release: '释放',
-  lk_add: '登记', lk_empty: '暂无活跃资源位。',
+  lk_add: '登记', empty_locks: '暂无活跃资源位。',
   invite_own: '本群由当前页面创建，邀请 token 已随凭证保存：',
   invite_no_token: '邀请 token 仅在建群响应中返回一次，API 不回读。当前凭证未持有——请向建群者或管理员索取。',
   notify_current: '当前', notify_none: '未注册', notify_ph: 'https://你的接收端点',
   notify_save: '注册', notify_clear: '注销', notify_saved: '已保存',
   admin_ph: '管理员令牌', admin_btn: '载入审计', au_ts: '时间', au_action: '动作',
   au_member: '成员', au_detail: '详情', au_empty: '点击载入最近 50 条审计。',
+  block_banner: '🔴 有 {n} 条消息等你回复', m_owes: '待回 {n}', m_owedme: '欠我 {n}',
+  long_gone: '久未在线', rel_now: '刚刚', rel_min: '{n} 分钟前', rel_hour: '{n} 小时前',
+  empty_messages: '还没有消息 — 打个招呼吧 👋', empty_members: '暂无成员。',
   need_fields: '邀请 token 和昵称都要填。',
   need_gid: '缺少群 ID——请打开完整邀请链接（带 gid=…）或先建群。',
   err_network: '网络异常——连不上服务器？', err_bad_request: '请求参数有误',
@@ -376,7 +388,7 @@ function delGroup(gid, server) {
  saveGroups(loadGroups().filter(function (x) { return !(x.gid === gid && x.server === server); }));
 }
 function serverBase() { return ($('server-url').value || location.origin).trim().replace(/\/+$/, ''); }
-var cur = null, memberList = [], names = {}, statusTimer = 0, streamGen = 0, pendingEntry = null;
+var cur = null, memberList = [], names = {}, statusTimer = 0, streamGen = 0, pendingEntry = null, awaitingMine = [];
 // GUI 对群 API 只读 stream + 显式 acks，绝不触 /messages 的 GET poll（INV01 位点隔离的界面化，D-P2-a）。
 async function api(path, o) {
  o = o || {};
@@ -424,6 +436,7 @@ function showHome() {
  $('view-group').hidden = true; $('view-home').hidden = false;
  $('group-title').hidden = true; $('home-btn').hidden = true;
  $('shown-once-note').hidden = true; pendingEntry = null;
+ $('block-banner').hidden = true;
  renderKnown();
 }
 function stopGroup() { streamGen++; if (statusTimer) { clearInterval(statusTimer); statusTimer = 0; } }
@@ -433,7 +446,9 @@ function openGroup(g) {
  $('view-home').hidden = true; $('view-group').hidden = false;
  var gt = $('group-title'); gt.hidden = false; gt.textContent = g.name + ' · ' + g.gid;
  $('home-btn').hidden = false;
- $('msg-stream').innerHTML = '';
+ $('block-banner').hidden = true; awaitingMine = [];
+ $('msg-stream').querySelectorAll('.msg').forEach(function (n) { n.remove(); });
+ $('empty-note').hidden = true;
  setActiveTab('messages');
  pollStatus(); statusTimer = setInterval(pollStatus, 10000);
  startStream();
@@ -523,13 +538,18 @@ async function pollStatus() {
  try {
   var v = await api('/v1/groups/' + encodeURIComponent(cur.gid) + '/status');
   memberList = v.members || [];
+  awaitingMine = v.awaiting_reply || [];
   names = {};
   memberList.forEach(function (m) { names[m.id] = m.name; });
-  renderMembers(); renderToSel();
+  renderMembers(); renderToSel(); updateBanner();
  } catch (e) { if (e.status !== 401) toast(errText(e), 'err'); }
 }
 function renderMembers() {
  var ul = $('members-list'); ul.innerHTML = '';
+ if (!memberList.length) {
+  var e0 = document.createElement('li'); e0.className = 'empty'; e0.textContent = t('empty_members');
+  ul.appendChild(e0); return;
+ }
  memberList.forEach(function (m) {
   var li = document.createElement('li'); li.className = 'mrow';
   var dot = document.createElement('span'); dot.className = 'dot' + (m.online ? ' on' : ' off');
@@ -540,11 +560,43 @@ function renderMembers() {
   var bits = [];
   if (m.unread) bits.push(t('unread') + ' ' + m.unread);
   if (m.watching) bits.push(t('watching'));
+  // status 语义指针：行 pending_blocks=该成员待 ack 的 level2（INV07 收方）；top-level awaiting_reply=我发未回收，按 to 计数（INV07 发方）
+  if (m.id !== cur.member_id) {
+   var owes = (m.pending_blocks || []).length;
+   var owedme = awaitingMine.filter(function (a) { return a.to === m.id; }).length;
+   if (owes) bits.push(t('m_owes').replace('{n}', owes));
+   if (owedme) { bits.push(t('m_owedme').replace('{n}', owedme)); li.classList.add('pending-me'); }
+  }
+  // 失联灰化：离线 .off；last_seen 距今>5min 叠 .stale+long_gone（行由 10s status 轮询全重绘，无需 data-ts）
+  if (!m.online) {
+   li.classList.add('off');
+   if (m.last_seen != null) {
+    var gone = Date.now() - m.last_seen > 300000;
+    if (gone) li.classList.add('stale');
+    bits.push((gone ? '⚠ ' + t('long_gone') + ' · ' : '') + relTime(m.last_seen));
+   }
+  }
   tail.textContent = bits.join(' · ');
   li.appendChild(dot); li.appendChild(nm); li.appendChild(kd); li.appendChild(tail);
   ul.appendChild(li);
  });
 }
+function updateBanner() {
+ var b = $('block-banner');
+ if (!cur) { b.hidden = true; return; }
+ // 横幅计数=本人行 pending_blocks（INV07 收方=等我回的）；求和他人行=别人的欠账，与文案"等你回复"不符——数据源语义见 pollStatus 指针注释
+ var self = memberList.find(function (m) { return m.id === cur.member_id; });
+ var n = self && self.pending_blocks ? self.pending_blocks.length : 0;
+ b.hidden = n === 0;
+ if (n > 0) b.textContent = t('block_banner').replace('{n}', n);
+}
+$('block-banner').addEventListener('click', function () {
+ var els = document.querySelectorAll('#msg-stream .msg.block:not(.mine)');
+ for (var i = 0; i < els.length; i++) {
+  if (els[i].querySelector('.ack:not([disabled])')) { els[i].scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
+ }
+ $('msg-stream').scrollTop = 0;
+});
 function renderToSel() {
  if (!cur) return;
  var sel = $('to-select'), prev = sel.value;
@@ -565,11 +617,13 @@ async function startStream() {
    var v = await api('/v1/groups/' + encodeURIComponent(g.gid) + '/stream?after=' + after +
     '&timeout=' + (first ? 1 : 25));
    if (gen !== streamGen || cur !== g) return;
-   first = false;
+   var firstBatch = first; first = false;
    (v && v.messages || []).forEach(function (m) {
     if (m.id > after) after = m.id;
     appendMsg(m);
    });
+   // 空态：首批处理后流内无 .msg → 显示 empty-note；后续 appendMsg 即隐藏
+   if (firstBatch && !$('msg-stream').querySelector('.msg')) $('empty-note').hidden = false;
   } catch (e) {
    if (gen !== streamGen || cur !== g) return;
    await new Promise(function (r) { setTimeout(r, 2000); });
@@ -577,21 +631,38 @@ async function startStream() {
  }
 }
 function fmtT(ms) { return new Date(ms).toLocaleString(); }
+function pad2(n) { return (n < 10 ? '0' : '') + n; }
+function fmtAbs(d) { return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }
+function relTime(ms) {
+ var d = new Date(ms), s = (Date.now() - ms) / 1000;
+ if (s < 60) return t('rel_now');
+ if (s < 3600) return t('rel_min').replace('{n}', Math.floor(s / 60));
+ if (s < 86400) return t('rel_hour').replace('{n}', Math.floor(s / 3600));
+ return fmtAbs(d);
+}
+function refreshTimes() {
+ document.querySelectorAll('[data-ts]').forEach(function (el) { el.textContent = relTime(Number(el.dataset.ts)); });
+}
+setInterval(refreshTimes, 30000);
 function appendMsg(m) {
  if (!cur) return;
  var stream = $('msg-stream');
+ $('empty-note').hidden = true;
  var mine = m.from_member_id === cur.member_id;
  var wrap = document.createElement('div');
  wrap.className = 'msg' + (mine ? ' mine' : '') + (m.to_member_id != null ? ' dm' : '') +
   (m.level === 1 ? ' imp' : '') + (m.level === 2 ? ' block' : '');
  var meta = document.createElement('div'); meta.className = 'meta';
- var lbl = (names[m.from_member_id] || ('#' + m.from_member_id)) + ' · ' + fmtT(m.created_at);
+ var lbl = (names[m.from_member_id] || ('#' + m.from_member_id)) + ' · ';
  if (m.to_member_id != null) {
   lbl = t('dm_tag') + '→' + (names[m.to_member_id] || ('#' + m.to_member_id)) + ' · ' + lbl;
  }
  if (m.level === 1) lbl = t('lv1') + ' · ' + lbl;
  if (m.level === 2) lbl = t('lv2') + ' · ' + lbl;
  meta.textContent = lbl;
+ // 相对时间 span：data-ts 存原始 ms，refreshTimes 每 30s 重写；切语言下次刷新生效
+ var ts = document.createElement('span'); ts.className = 'ts'; ts.dataset.ts = String(m.created_at); ts.textContent = relTime(m.created_at);
+ meta.appendChild(ts);
  var b = document.createElement('div'); b.className = 'b'; b.textContent = m.body;
  wrap.appendChild(meta); wrap.appendChild(b);
  if (!mine) {
@@ -634,12 +705,12 @@ async function refreshProgress() {
 function renderProgress(rows) {
  var ul = $('progress-list'); ul.innerHTML = '';
  if (!rows.length) {
-  var li0 = document.createElement('li'); li0.className = 'empty'; li0.textContent = t('prog_empty');
+  var li0 = document.createElement('li'); li0.className = 'empty'; li0.textContent = t('empty_progress');
   ul.appendChild(li0); return;
  }
  rows.forEach(function (r) {
   var li = document.createElement('li'); li.className = 'prow';
-  var when = document.createElement('span'); when.className = 'when'; when.textContent = fmtT(r.created_at);
+  var when = document.createElement('span'); when.className = 'when'; when.dataset.ts = String(r.created_at); when.textContent = relTime(r.created_at);
   var who = document.createElement('span'); who.className = 'who'; who.textContent = r.member_name;
   var pct = document.createElement('span'); pct.className = 'pct';
   pct.textContent = r.pct == null ? '' : ' ' + r.pct + '%';
@@ -670,7 +741,7 @@ function cell(s) { var c = document.createElement('td'); c.textContent = s; retu
 function renderLocks(rs) {
  var tb = $('locks-table').querySelector('tbody'); tb.innerHTML = '';
  if (!rs.length) {
-  var tr0 = document.createElement('tr'); var td0 = cell(t('lk_empty'));
+  var tr0 = document.createElement('tr'); var td0 = cell(t('empty_locks'));
   td0.colSpan = 5; td0.className = 'empty'; tr0.appendChild(td0); tb.appendChild(tr0); return;
  }
  rs.forEach(function (r) {

@@ -1,7 +1,7 @@
 use super::common::TestApp;
 
-/// P2-4a 契约 id 全清单——与 src/http/static/index.html 的 id 属性逐字对齐，一个不能少。
-const IDS: [&str; 25] = [
+/// P2-4a/4b 契约 id 全清单——与 src/http/static/index.html 的 id 属性逐字对齐，一个不能少（只增不删）。
+const IDS: [&str; 27] = [
     "app",
     "server-url",
     "invite-input",
@@ -27,6 +27,8 @@ const IDS: [&str; 25] = [
     "audit-table",
     "notify-url-input",
     "notify-save-btn",
+    "block-banner",
+    "empty-note",
 ];
 
 /// 静态 GET：返回 (status, content-type, body, cache-control)。
