@@ -28,6 +28,8 @@ Rust 单二进制"多 agent 群聊服务器"（自建 aiteam 替代，用户因 
 | 外部协作者 mini | 用户 Windows 11 真机（Tailscale 网内）上的 agent | **已收工归档**；召回=群内 @lead 老凭证即回；三件差事全交卷（T3 黑盒验收→催生 msg_reads 重构；W1-b Win 编译；W1-a GUI 走查→B-01/B-02） |
 | 用户通讯 | 电脑 DSH 会话 + 手机微信（send_wechat 桥，微信发 /next 捞 queued 消息） | 手机可远程开工/拍板 |
 
+**人用说明书**：`docs/USER-GUIDE.md`（用户问"怎么用"指这份；终端用户勿读 AGENTS/api.md）。
+
 ## 继续工作怎么开工
 1. 先读本页+AGENTS.md；跑 `./vrun.sh --full` 确认 187 绿基线（勿在本机 cargo test——红线 1）。
 2. 领 BACKLOG：B-01（MessageOut 增 `acked_by_me` 布尔=msg_reads EXISTS，GUI 回执态刷新持久化；新字段向后兼容，记 DECISIONS）→ B-02（本人行「未读 N」文案=待回执语义错位，改前先核 store::status 本人行字段真语义）。
