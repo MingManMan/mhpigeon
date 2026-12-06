@@ -4,6 +4,7 @@ pub mod groups;
 pub mod leases;
 pub mod members;
 pub mod messages;
+pub mod notify;
 pub mod resources;
 
 /// 限额出厂默认的回退单一来源（P1-7）。001_init.sql 的 seed 行与这两个 const

@@ -1,4 +1,4 @@
-//! axum 路由装配：healthz + /v1 下 13 路径 / 16 method+path 端点（含 lease/lease.release/watch/stream/audit/locks/lock.release/settings）。状态 = Arc<AppState>。
+//! axum 路由装配：healthz + /v1 下 15 路径 / 19 method+path 端点（含 lease/lease.release/watch/stream/audit/locks/lock.release/settings/notify/notify.get/notify.outbox）。状态 = Arc<AppState>。
 pub mod auth;
 pub mod routes;
 
@@ -33,5 +33,8 @@ pub fn router(state: Arc<AppState>) -> axum::Router {
         // P1-7（INV09）：限额运行时修改。全局生效语义（settings 无 gid 列），
         // 组域路由仅为鉴权上下文+审计定位，见 DECISIONS。
         .route("/v1/groups/{gid}/settings", patch(routes::patch_settings))
+        // P2-2（D-P2-b/c）：webhook 通知注册 + 死信可观测
+        .route("/v1/groups/{gid}/notify", get(routes::notify_get).post(routes::notify_set))
+        .route("/v1/groups/{gid}/notify/outbox", get(routes::notify_outbox))
         .with_state(state)
 }

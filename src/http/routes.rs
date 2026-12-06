@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
 use axum::Json;
+use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -119,6 +120,17 @@ pub async fn post_message(
         Some(ctx.member_id),
         crate::store::audit::action::SEND,
         json!({"msg_id": m.id, "to": m.to_member_id, "level": m.level, "size": size}),
+    )?;
+    // P2-2（D-P2-b）：webhook 入队与 send **同一临界区**（db guard 至此未释放）——
+    // enqueue 失败经 `?` 上抛，send 整体 500：outbox 账本与 messages 账本一致，
+    // 不存在"消息已落库但通知永久失踪"的窗口。
+    crate::store::notify::enqueue_for_message(
+        &db,
+        &m.group_id,
+        m.id,
+        ctx.member_id,
+        m.to_member_id,
+        &*state.clock,
     )?;
     Ok(Json(json!({ "message_id": m.id })))
 }
@@ -457,13 +469,17 @@ pub async fn lock_release(
     Ok(Json(json!({})))
 }
 
-/// P1-7 限额修改请求体：两键均可选、至少含一键（`{}`→400）。
+/// P1-7 限额修改请求体：至少含一键（`{}`→400）。P2-2 允许键扩为三个：
+/// webhook_allow_private 值仅 "0"/"1"（SSRF 私网闸开关，读取端回退 "1"=放行，
+/// 不加 001 seed 行——见 DECISIONS）。未知键**暂不** 400（serde 忽略，P2-5 收编）。
 #[derive(Deserialize)]
 pub struct PatchSettingsReq {
     #[serde(default)]
     pub rate_limit_per_min: Option<i64>,
     #[serde(default)]
     pub message_max_bytes: Option<i64>,
+    #[serde(default)]
+    pub webhook_allow_private: Option<String>,
 }
 
 /// PATCH /v1/groups/{gid}/settings（P1-7）：运行时改限额。**全局限额语义**——
@@ -480,13 +496,20 @@ pub async fn patch_settings(
     Json(req): Json<PatchSettingsReq>,
 ) -> ApiResult<Json<Value>> {
     // 校验为纯函数判定，先于取锁——拒绝不占写锁。
-    if req.rate_limit_per_min.is_none() && req.message_max_bytes.is_none() {
+    if req.rate_limit_per_min.is_none()
+        && req.message_max_bytes.is_none()
+        && req.webhook_allow_private.is_none()
+    {
         return Err(ApiError::BadRequest); // 至少含一键
     }
     if req.rate_limit_per_min.is_some_and(|v| !(1..=10_000).contains(&v)) {
         return Err(ApiError::BadRequest);
     }
     if req.message_max_bytes.is_some_and(|v| !(1024..=1_048_576).contains(&v)) {
+        return Err(ApiError::BadRequest);
+    }
+    // P2-2 第三键：值域钉死 "0"/"1"，其余 400 且零写痕（校验先于写入=INV09 同律）
+    if req.webhook_allow_private.as_deref().is_some_and(|v| v != "0" && v != "1") {
         return Err(ApiError::BadRequest);
     }
     let db = state.db.lock().await;
@@ -522,6 +545,20 @@ pub async fn patch_settings(
             json!({"key": "message_max_bytes", "old": old, "new": new}),
         )?;
     }
+    if let Some(new) = req.webhook_allow_private.as_deref() {
+        // 缺键时 old=回退默认 "1"（与 set_notify 读取端同路；无 seed 行，见 DECISIONS）
+        let old = crate::store::setting_str(&db, "webhook_allow_private")
+            .unwrap_or_else(|| "1".to_string());
+        crate::store::notify::put_setting_str(&db, "webhook_allow_private", new)?;
+        crate::store::audit::record(
+            &db,
+            &*state.clock,
+            &ctx.gid,
+            Some(ctx.member_id),
+            crate::store::audit::action::SETTING_CHANGE,
+            json!({"key": "webhook_allow_private", "old": old, "new": new}),
+        )?;
+    }
     // 完整生效快照：读回（缺键时=回退默认，与 send 实际执行值同路）。
     Ok(Json(json!({
         "rate_limit_per_min": crate::store::setting_i64(
@@ -534,5 +571,106 @@ pub async fn patch_settings(
             "message_max_bytes",
             crate::store::DEFAULT_MESSAGE_MAX_BYTES
         ),
+        "webhook_allow_private": crate::store::setting_str(&db, "webhook_allow_private")
+            .unwrap_or_else(|| "1".to_string()),
     })))
+}
+
+// ── P2-2（D-P2-b/c）：webhook 通知注册 + 死信可观测 ──────────────────────────
+
+/// 注册请求体：url 键**必填**（显式 null=注销）。双 Option 区分"缺键"
+/// （serde default→外层 None→400）与"显式 null"（Some(None)→注销路径）。
+#[derive(Deserialize)]
+pub struct NotifyReq {
+    #[serde(default, deserialize_with = "de_url_field")]
+    pub url: Option<Option<String>>,
+}
+/// serde 律：Option 字段遇 null 一律吞成 None（缺键/显式 null 不可辨）。
+/// deserialize_with 仅在键存在时被调→自管 null 语义：缺键=None，null=Some(None)，串=Some(Some(s))。
+fn de_url_field<'de, D>(d: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize;
+    match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Null => Ok(Some(None)),
+        serde_json::Value::String(s) => Ok(Some(Some(s))),
+        _ => Err(serde::de::Error::custom("url must be string or null")),
+    }
+}
+
+/// POST /v1/groups/{gid}/notify：注册/注销本人 webhook → {"notify_url": 存值|null}。
+pub async fn notify_set(
+    State(state): State<Arc<AppState>>,
+    ctx: MemberCtx,
+    Json(req): Json<NotifyReq>,
+) -> ApiResult<Json<Value>> {
+    // url 键必填（可显式 null）；缺键 400（de_url_field 判键存在性）。
+    let Some(url) = req.url else { return Err(ApiError::BadRequest) };
+    let db = state.db.lock().await;
+    let stored =
+        crate::store::notify::set_notify(&db, &ctx.gid, ctx.member_id, url.as_deref(), &*state.clock)?;
+    Ok(Json(json!({ "notify_url": stored })))
+}
+
+/// GET /v1/groups/{gid}/notify：回显本人当前注册值（未注册=null）。
+pub async fn notify_get(
+    State(state): State<Arc<AppState>>,
+    ctx: MemberCtx,
+) -> ApiResult<Json<Value>> {
+    let db = state.db.lock().await;
+    let url: Option<String> = db
+        .query_row(
+            "SELECT notify_url FROM members WHERE group_id = ?1 AND id = ?2",
+            rusqlite::params![&ctx.gid, ctx.member_id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .ok_or(ApiError::MemberNotFound)?;
+    Ok(Json(json!({ "notify_url": url })))
+}
+
+/// outbox 行的响应结构（本人死信/重试可观测口）。
+#[derive(serde::Serialize)]
+pub struct OutboxEntry {
+    pub msg_id: i64,
+    pub status: String,
+    pub attempts: i64,
+    pub last_error: Option<String>,
+    pub next_try_at: i64,
+    pub url: String,
+    pub created_at: i64,
+}
+
+/// GET /v1/groups/{gid}/notify/outbox?limit=20：本人 outbox 行 created desc（同刻按 id desc）。
+/// limit 非数字→400；数值 clamp 1..=100。
+pub async fn notify_outbox(
+    State(state): State<Arc<AppState>>,
+    ctx: MemberCtx,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let limit = match q.get("limit") {
+        None => 20,
+        Some(raw) => raw.parse::<i64>().map_err(|_| ApiError::BadRequest)?.clamp(1, 100),
+    };
+    let db = state.db.lock().await;
+    let mut stmt = db.prepare(
+        "SELECT msg_id, status, attempts, last_error, next_try_at, url, created_at \
+         FROM webhook_outbox WHERE gid = ?1 AND member_id = ?2 \
+         ORDER BY created_at DESC, id DESC LIMIT ?3",
+    )?;
+    let rows: Vec<OutboxEntry> = stmt
+        .query_map(rusqlite::params![&ctx.gid, ctx.member_id, limit], |r| {
+            Ok(OutboxEntry {
+                msg_id: r.get(0)?,
+                status: r.get(1)?,
+                attempts: r.get(2)?,
+                last_error: r.get(3)?,
+                next_try_at: r.get(4)?,
+                url: r.get(5)?,
+                created_at: r.get(6)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(Json(json!({ "entries": rows })))
 }

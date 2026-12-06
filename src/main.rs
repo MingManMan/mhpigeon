@@ -45,7 +45,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let state = std::sync::Arc::new(mhpigeon::state::AppState::new(
                 conn,
                 std::sync::Arc::new(mhpigeon::clock::SystemClock),
+                std::sync::Arc::new(mhpigeon::store::notify::UreqHook),
             ));
+            // P2-2（D-P2-b）：outbox worker 与进程同生命周期（_wtx/_wh 保活至 main 结束，
+            // 进程退出即随 runtime 销毁；无优雅停机需求，at-least-once 容忍中断重投）。
+            let (_wtx, wrx) = tokio::sync::oneshot::channel();
+            let _wh = mhpigeon::webhook::spawn_outbox_worker(state.clone(), wrx);
             let listener = tokio::net::TcpListener::bind(&listen).await?;
             tracing::info!("mhpigeon serving on {listen}");
             axum::serve(listener, mhpigeon::http::router(state))
