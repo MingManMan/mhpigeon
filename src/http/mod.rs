@@ -1,4 +1,4 @@
-//! axum 路由装配：healthz + /v1 下 15 路径 / 19 method+path 端点（含 lease/lease.release/watch/stream/audit/locks/lock.release/settings/notify/notify.get/notify.outbox）。状态 = Arc<AppState>。
+//! axum 路由装配：healthz + /v1 下 16 路径 / 21 method+path 端点（含 lease/lease.release/watch/stream/audit/locks/lock.release/settings/notify/notify.get/notify.outbox/progress/progress.list）。状态 = Arc<AppState>。
 pub mod auth;
 pub mod routes;
 
@@ -36,5 +36,10 @@ pub fn router(state: Arc<AppState>) -> axum::Router {
         // P2-2（D-P2-b/c）：webhook 通知注册 + 死信可观测
         .route("/v1/groups/{gid}/notify", get(routes::notify_get).post(routes::notify_set))
         .route("/v1/groups/{gid}/notify/outbox", get(routes::notify_outbox))
+        // P2-3：进度上报（GUI 视图源，D-P2-d 不审计）
+        .route(
+            "/v1/groups/{gid}/progress",
+            get(routes::progress_list).post(routes::progress_report),
+        )
         .with_state(state)
 }

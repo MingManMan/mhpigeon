@@ -1,4 +1,4 @@
-//! 16 个 handler：全部 Json 进出；DB 一律经 `state.db.lock().await`（单写者 by design）。
+//! 18 个 handler：全部 Json 进出；DB 一律经 `state.db.lock().await`（单写者 by design）。
 //! 例外：watch/stream 长轮询按轮次取锁（每轮 lock→读→drop→sleep），绝不持锁跨 sleep。
 //! store 错误经 ApiError 的 IntoResponse 自动输出 {"error": code}。
 use std::collections::HashMap;
@@ -672,5 +672,41 @@ pub async fn notify_outbox(
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
+    Ok(Json(json!({ "entries": rows })))
+}
+
+#[derive(Deserialize)]
+pub struct ProgressReq {
+    pub text: String,
+    #[serde(default)]
+    pub pct: Option<i64>,
+}
+
+/// POST /v1/groups/{gid}/progress：本人上报 → ProgressRow JSON（200 平惯例，非 201）。
+/// 不审计（D-P2-d：高频低危承 poll/watch 律）。
+pub async fn progress_report(
+    State(state): State<Arc<AppState>>,
+    ctx: MemberCtx,
+    Json(req): Json<ProgressReq>,
+) -> ApiResult<Json<crate::store::progress::ProgressRow>> {
+    let db = state.db.lock().await;
+    let row = crate::store::progress::report(
+        &db,
+        &ctx.gid,
+        ctx.member_id,
+        &req.text,
+        req.pct,
+        &*state.clock,
+    )?;
+    Ok(Json(row))
+}
+
+/// GET /v1/groups/{gid}/progress：群内每成员最新一条 → {"entries":[...]}（p.id 升序）。
+pub async fn progress_list(
+    State(state): State<Arc<AppState>>,
+    ctx: MemberCtx,
+) -> ApiResult<Json<Value>> {
+    let db = state.db.lock().await;
+    let rows = crate::store::progress::latest_per_member(&db, &ctx.gid)?;
     Ok(Json(json!({ "entries": rows })))
 }

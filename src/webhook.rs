@@ -61,11 +61,9 @@ pub fn spawn_outbox_worker(
                 let now = state.clock.now_ms();
                 let mut out: Vec<DueRow> = Vec::new();
                 if let Ok(mut stmt) = db.prepare(DUE_SQL) {
-                    if let Ok(mut rs) = stmt.query_map([now], row_to_due) {
-                        while let Some(x) = rs.next() {
-                            if let Ok(d) = x {
-                                out.push(d);
-                            }
+                    if let Ok(rs) = stmt.query_map([now], row_to_due) {
+                        for d in rs.flatten() {
+                            out.push(d);
                         }
                     }
                 }

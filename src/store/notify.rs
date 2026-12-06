@@ -1,6 +1,6 @@
 //! store/notify（P2-2，D-P2-b/c）：webhook 通知注册（members.notify_url 复用 001 列）
 //! + outbox 入队（与 send 同锁段，账本一致）+ HttpHook 端口（生产=UreqHook，测试=MockHook）。
-//! at-least-once 语义：outbox pending→sent/dead 状态机，worker 见 crate::webhook。
+//!   at-least-once 语义：outbox pending→sent/dead 状态机，worker 见 crate::webhook。
 
 use crate::clock::Clock;
 use crate::error::{ApiError, ApiResult};
@@ -171,11 +171,11 @@ pub fn enqueue_for_message(
             "SELECT id, notify_url FROM members \
              WHERE group_id = ?1 AND id != ?2 AND notify_url IS NOT NULL AND (?3 IS NULL OR id = ?3)",
         )?;
-        let mut rows = stmt.query_map(rusqlite::params![gid, from_id, to_id], |r| {
+        let rows = stmt.query_map(rusqlite::params![gid, from_id, to_id], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
         })?;
         let mut v = Vec::new();
-        while let Some(x) = rows.next() {
+        for x in rows {
             v.push(x?);
         }
         v
