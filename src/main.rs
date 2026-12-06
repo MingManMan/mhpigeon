@@ -29,6 +29,30 @@ enum Cmd {
         #[command(subcommand)]
         sub: PostCmd,
     },
+    /// 备份数据库快照（纯文件操作零 HTTP；活库请先停 serve——单实例纪律）
+    Backup {
+        /// 源 db 文件
+        #[arg(long)]
+        db: std::path::PathBuf,
+        /// 快照输出路径（已存在需 --force）
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// 覆盖已存在的输出文件
+        #[arg(long)]
+        force: bool,
+    },
+    /// 从快照恢复数据库（恢复后自动跑 doctor 体检，失败即非零退出；活库请先停 serve）
+    Restore {
+        /// 源备份文件
+        #[arg(long)]
+        db: std::path::PathBuf,
+        /// 恢复目标 db 路径（已存在需 --force）
+        #[arg(long)]
+        into: std::path::PathBuf,
+        /// 覆盖已存在的目标文件
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[tokio::main]
@@ -82,6 +106,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     mhpigeon::cli::cmd_record_failure(&group, member, &to, level, &body)
                 }
             };
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Cmd::Backup { db, out, force } => {
+            let code = mhpigeon::cli::backup::cmd_backup(&db, &out, force);
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Cmd::Restore { db, into, force } => {
+            let code = mhpigeon::cli::backup::cmd_restore(&db, &into, force);
             if code != 0 {
                 std::process::exit(code);
             }

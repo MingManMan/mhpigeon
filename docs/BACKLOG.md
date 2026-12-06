@@ -10,8 +10,8 @@
 - ~~online 窗口~~ **P2-5 已动态化**：settings.online_window_s 5..=3600 秒，缺键回退 90；`<=` 含端点语义未变（DECISIONS 2026-12-06，边界+调窗测试钉死）。
 
 ## 工程面（边缘场景，出现再修）
-- **pragma_update 在 commit 后**（db/mod.rs）：断电落在 commit~版本推进之间，重跑迁移 `CREATE TABLE`（002 无 IF NOT EXISTS）会红。修法=版本推进入同一事务或迁移全改幂等。
-- **热备时序**：`fs::copy` 先于开 WAL 连接，崩溃残留 `-wal` 中已提交页不入备份。修法=checkpoint 后再 copy。
+- ~~pragma_update 在 commit 后~~（db/mod.rs）**P3-3 已修**：版本推进入迁移同一事务原子提交（apply_migration 收 to 参，tx 内 PRAGMA user_version；DECISIONS 2026-12-06，注入回归测试钉死失败迁移零残留）。
+- ~~热备时序~~ **P3-3 已修**：热备 copy 前先 wal_checkpoint(TRUNCATE) 折回 -wal 已提交页，错误吞掉继续=防御语义（DECISIONS 2026-12-06）；backup CLI 快照同形 checkpoint。
 - **镜像路径 gid 含 `/`**：`write_mirror` 会建子目录（"mirror-" 前缀已防首组件穿越）；CLI 输入的 gid 来自邀请信息，攻击面自持。
 - **镜像并发无 flock**：多进程同写一镜像文件行交错可能（单进程假设，DECISIONS 已记"便利品"语义）。
 - **CLI exit 2**（clap 用法错）无端到端测试（代码路径存在，cli/mod.rs）。
