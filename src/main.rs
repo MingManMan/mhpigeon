@@ -53,6 +53,19 @@ enum Cmd {
         #[arg(long)]
         force: bool,
     },
+    /// 按 retention 策略清理过期消息（默认 dry-run；INV14：未回执 block 永不删、
+    /// cursors 绝不触碰；活库请先停 serve——单实例纪律）
+    Cleanup {
+        /// 目标 db 文件
+        #[arg(long)]
+        db: std::path::PathBuf,
+        /// 覆盖 settings.retention_days（0=永久 no-op；缺省读 settings 键）
+        #[arg(long, allow_hyphen_values(true))]
+        days: Option<i64>,
+        /// 真删（缺省=dry-run 只报候选）
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[tokio::main]
@@ -118,6 +131,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Cmd::Restore { db, into, force } => {
             let code = mhpigeon::cli::backup::cmd_restore(&db, &into, force);
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Cmd::Cleanup { db, days, yes } => {
+            let code = mhpigeon::cli::cleanup::cmd_cleanup(&db, days, yes);
             if code != 0 {
                 std::process::exit(code);
             }
