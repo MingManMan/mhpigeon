@@ -99,6 +99,67 @@ pub fn send(
     })
 }
 
+/// P3-2 跨群投递（同名即同实体）：校验序=目标群存在→B 同名实体 M_b→to 属 B（to 语义照旧
+/// =按 B 侧成员 id 解释，防静默 DM 落空）→尺寸→限额计 B 桶→INSERT 只落 B→fan-out 同锁段。
+/// A 侧零行零游标零未读；target_group 列落 NULL=落地行不再二次转发；审计归 handler。
+// 签名 8 参=P3-2 任务书钉死契约，不改形参聚合——仅此豁免 too_many_arguments。
+#[allow(clippy::too_many_arguments)]
+pub fn send_forwarded(
+    conn: &rusqlite::Connection,
+    src_gid: &str,
+    dst_gid: &str,
+    src_member_id: i64,
+    to: Option<i64>,
+    level: i64,
+    body: &str,
+    clock: &dyn Clock,
+) -> ApiResult<Message> {
+    crate::store::groups::get_group(conn, dst_gid)?.ok_or(ApiError::GroupNotFound)?;
+    // 同名即同实体：M_a 的 name 在 B 解析出 M_b（UNIQUE(group_id,name) ⇒ 至多一解）
+    let name = crate::store::members::get_member(conn, src_gid, src_member_id)?.name;
+    let dst = crate::store::members::find_by_name(conn, dst_gid, &name)?.ok_or(ApiError::MemberNotFound)?;
+    if let Some(t) = to {
+        crate::store::members::get_member(conn, dst_gid, t)?;
+    }
+    let max_bytes =
+        crate::store::setting_i64(conn, "message_max_bytes", crate::store::DEFAULT_MESSAGE_MAX_BYTES);
+    if body.len() as i64 > max_bytes {
+        return Err(ApiError::MessageTooLarge);
+    }
+    // 限额计 B 桶：与 send 限额 SQL 同式、成员换 M_b（member id 全局唯一 ⇒ 其消息全部在 B）
+    let limit =
+        crate::store::setting_i64(conn, "rate_limit_per_min", crate::store::DEFAULT_RATE_LIMIT_PER_MIN);
+    let now = clock.now_ms() as i64;
+    let since = now - 60_000;
+    let recent: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM messages WHERE from_member_id = ?1 AND created_at >= ?2",
+        rusqlite::params![dst.id, since],
+        |r| r.get(0),
+    )?;
+    if recent >= limit {
+        return Err(ApiError::RateLimited);
+    }
+    // INSERT 不带 target_group 列 ⇒ 落 NULL：转发落地行不再二次转发（任务契约 3）
+    conn.execute(
+        "INSERT INTO messages(group_id, from_member_id, to_member_id, level, body, created_at) \
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![dst_gid, dst.id, to, level, body, now],
+    )?;
+    let m = Message {
+        id: conn.last_insert_rowid(),
+        group_id: dst_gid.to_string(),
+        from_member_id: dst.id,
+        to_member_id: to,
+        level,
+        body: body.to_string(),
+        created_at: now,
+        acked_at: None,
+    };
+    // INV10：入队与落行同锁段原子；B 侧谓词原生适用，发件人自排除=M_b
+    crate::store::notify::enqueue_for_message(conn, dst_gid, m.id, dst.id, to, clock)?;
+    Ok(m)
+}
+
 /// 拉取：仅返回 id > 本成员该群位点、且对该成员可见（广播 or 本人 DM 收发）的消息，
 /// 按 id 升序。ack=true 且结果非空时推进位点——UPSERT 用 MAX 保证只进不退(INV01)；
 /// ack=false 绝不写 cursors。

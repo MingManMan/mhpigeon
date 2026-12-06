@@ -36,6 +36,8 @@ pub mod action {
     /// P3-1：时间窗声明设/删（detail={"name"}——spec_json 正文禁入审计，DECISIONS）。
     pub const WINDOW_SET: &str = "window_set";
     pub const WINDOW_DELETE: &str = "window_delete";
+    /// P3-2：跨群投递 A 侧行（detail={"target_group","msg_in_target"}——正文禁入审计面，INV08 律）。
+    pub const FORWARD: &str = "forward";
     /// 全集清单——新增埋点动作必须同时进这里，评审对照此表核对。
     pub const ALL: &[&str] = &[
         GROUP_CREATE,
@@ -53,6 +55,7 @@ pub mod action {
         INVITE_RESET,
         WINDOW_SET,
         WINDOW_DELETE,
+        FORWARD,
     ];
 }
 

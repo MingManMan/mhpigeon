@@ -34,6 +34,9 @@ pub struct MsgReq {
     pub to: Option<i64>,
     #[serde(default)]
     pub level: i64,
+    /// P3-2 跨群投递：Some(目标群 gid)=同名即同实体 forward；缺省=普通 send（零行为变化）。
+    #[serde(default)]
+    pub target_group: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -106,6 +109,37 @@ pub async fn post_message(
     // 红线（INV08）：审计只记 body 字节数，正文一字不进 audit 表——先取 size 再 move body。
     let size = req.body.len() as i64;
     let db = state.db.lock().await;
+    // P3-2 跨群分支：独立代码路径（store::send_forwarded 校验+落行+fan-out），普通 send 零改动。
+    if let Some(dst) = &req.target_group {
+        let m = crate::store::messages::send_forwarded(
+            &db,
+            &ctx.gid,
+            dst,
+            ctx.member_id,
+            req.to,
+            req.level,
+            &req.body,
+            &*state.clock,
+        )?;
+        // 审计成对（契约 5）：A=forward 锚 B 行 id，B=send 与普通埋点同形制；上面 `?` 早退 ⇒ 404/400/429 零留痕。
+        crate::store::audit::record(
+            &db,
+            &*state.clock,
+            &ctx.gid,
+            Some(ctx.member_id),
+            crate::store::audit::action::FORWARD,
+            json!({"target_group": dst, "msg_in_target": m.id}),
+        )?;
+        crate::store::audit::record(
+            &db,
+            &*state.clock,
+            dst,
+            Some(m.from_member_id),
+            crate::store::audit::action::SEND,
+            json!({"msg_id": m.id, "to": m.to_member_id, "level": m.level, "size": size}),
+        )?;
+        return Ok(Json(json!({ "message_id": m.id, "forwarded_to": dst })));
+    }
     let m = crate::store::messages::send(
         &db,
         ctx.member_id,
