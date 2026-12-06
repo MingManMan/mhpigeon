@@ -95,6 +95,14 @@ fn p3_window_bad_spec_json_400_zero_write_trace() {
     assert_eq!(v["error"], "bad_request");
     let (_, v) = list(&app, &gid, &a);
     assert_eq!(v["windows"].as_array().unwrap().len(), 0, "400 全零写痕");
+    // 终审 M-3：名实相符——被拒请求零 window 审计行
+    app.set_admin_token("p3-win400-admin-token-01");
+    let (_, av) = app.req_bearer(&format!("/v1/audit?gid={gid}"), Some("p3-win400-admin-token-01"));
+    let n = av["entries"].as_array().unwrap().iter().filter(|e| {
+        let a = e["action"].as_str().unwrap_or("");
+        a == "window_set" || a == "window_delete"
+    }).count();
+    assert_eq!(n, 0, "400 拒收不得产生任何 window 审计行");
 }
 
 #[test]

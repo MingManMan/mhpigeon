@@ -203,7 +203,7 @@ mod tests {
             migrate_for_test(&c, &[("1", MIG_1)]).unwrap();
         }
         let conn = open(&p).unwrap();
-        // P2-2 版本推进：open 一路迁到 SCHEMA_VERSION（现=3），断言改用常量防再硬编码漂移。
+        // P2-2 版本推进：open 一路迁到 SCHEMA_VERSION，断言只用常量防硬编码漂移。
         assert_eq!(user_version(&conn).unwrap(), SCHEMA_VERSION);
         for t in ["leases", "audit", "resources", "webhook_outbox", "progress"] {
             let n: i64 = conn.query_row(
